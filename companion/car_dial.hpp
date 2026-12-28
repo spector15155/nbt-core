@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Required Notice: Copyright (c) 2026 nanaisu - NBT-AAD (https://github.com/Sq00ky/Supra-iDrive6-Android-Auto)
+#ifndef NBTPM_COMPANION_CAR_DIAL_HPP
+#define NBTPM_COMPANION_CAR_DIAL_HPP
+
+// The car opens a serial link to this phone on its own node. Android Auto can keep the one
+// node phone-opened links share. The phone listens under kStoreServiceName.
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <string>
+#include <vector>
+
+namespace npm_companion {
+
+static const char kStoreServiceName[] = "NbtStoreDebug";
+static const char kStoreServiceUuid[] = "f861b20a-c7b1-4cf3-8908-59b049a1b8d0";
+static const char kCarDialDevice[] = "BtCtrl";
+static const char kCarDialInstance[] = "nbtstore";
+static const char kCarDialNode[] = "/dev/nbtstore";
+static const uint32_t kReqDeviceListGet = 0x13;
+static const uint32_t kReqServiceListQuery = 0x19;
+static const uint32_t kRspServiceListQuery = 0x8000002e;
+static const uint32_t kReqServiceConnect = 0x1a;
+static const uint32_t kRspDeviceListGet = 0x80000028;
+static const uint32_t kRspServiceConnect = 0x8000002f;
+static const uint32_t kInfDeviceListChanged = 0x80000001;
+static const uint32_t kMostPhones = 32;
+static const char kKnock[] = "NBTS-KNOCK-1\n";
+static const uint64_t kKnockWindowMs = 6000;
+
+inline bool dialHex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// Empty unless twelve hex digits. The stack wants AA:BB:CC:DD:EE:FF.
+inline std::string colonAddress(const std::string& in) {
+    std::string hex;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == ':' || in[i] == '-' || in[i] == '.') continue;
+        if (!dialHex(in[i])) return std::string();
+        char c = in[i];
+        if (c >= 'a' && c <= 'f') c = char(c - 'a' + 'A');
+        hex += c;
+    }
+    if (hex.size() != 12) return std::string();
+    std::string out;
+    for (int i = 0; i < 6; ++i) {
+        if (i) out += ':';
+        out += hex[i * 2];
+        out += hex[i * 2 + 1];
+    }
+    return out;
+}
+
+// 2 connected, 3 service connected. In range is not enough to dial.
+inline bool phoneConnected(uint32_t connection) { return connection == 2 || connection == 3; }
+
+inline char dialLower(char c) {
+    return (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+}
+
+// 32 hex digits, ignoring dashes and braces. Empty when it is not a UUID.
+inline std::string serviceKey(const std::string& in) {
+    std::string hex;
+    for (size_t i = 0; i < in.size(); ++i) {
+        char c = in[i];
+        if (c == '{' || c == '}' || c == '-') continue;
+        c = dialLower(c);
+        if (!dialHex(c)) return std::string();
+        hex += c;
+    }
+    return hex.size() == 32 ? hex : std::string();
+}
+
+inline bool sameStoreService(const std::string& listed) {
+    if (listed.size() == sizeof(kStoreServiceName) - 1) {
+        bool same = true;
+        for (size_t i = 0; i < listed.size(); ++i)
+            if (dialLower(listed[i]) != dialLower(kStoreServiceName[i])) same = false;
+        if (same) return true;
+    }
+    std::string key = serviceKey(listed);
+    return !key.empty() && key == serviceKey(kStoreServiceUuid);
+}
+
+class DialReader {
+public:
+    DialReader(const uint8_t* p, uint32_t n) : p_(p), n_(p ? n : 0), off_(0), ok_(true) {}
+    bool ok() const { return ok_; }
+    uint32_t left() const { return off_ > n_ ? 0 : n_ - off_; }
+    uint32_t u32() {
+        if (!ok_ || left() < 4) { ok_ = false; return 0; }
+        uint32_t v = uint32_t(p_[off_]) | uint32_t(p_[off_ + 1]) << 8 | uint32_t(p_[off_ + 2]) << 16 | uint32_t(p_[off_ + 3]) << 24;
+        off_ += 4;
+        return v;
+    }
+    // The car may omit padding after the last string, and padding bytes are not zeros.
+    // A string ends at its first NUL. The length still includes that NUL.
+    std::string str() {
+        uint32_t len = u32();
+        if (!ok_) return std::string();
+        if (len > 512 || len > left()) { ok_ = false; return std::string(); }
+        std::string s;
+        for (uint32_t i = 0; i < len && p_[off_ + i]; ++i) s += (char)p_[off_ + i];
+        uint32_t padded = (len + 3u) & ~3u;
+        off_ += padded < left() ? padded : left();
+        return s;
+    }
+private:
+    const uint8_t* p_;
+    uint32_t n_, off_;
+    bool ok_;
+};
+
+struct SeenPhone { std::string address; uint32_t connection; };
+
+inline bool readNameList(DialReader& r, std::vector<std::string>* out) {
+    uint32_t n = r.u32();
+    if (!r.ok() || n > kMostPhones) return false;
+    for (uint32_t i = 0; i < n; ++i) {
+        std::string s = r.str();
+        if (!r.ok()) return false;
+        if (out) out->push_back(s);
+    }
+    return true;
+}
+
+inline bool readNumbers(DialReader& r, std::vector<uint32_t>* out) {
+    uint32_t n = r.u32();
+    if (!r.ok() || n > kMostPhones) return false;
+    for (uint32_t i = 0; i < n; ++i) out->push_back(r.u32());
+    return r.ok();
+}
+
+// Reply: error, then the five lists. Inform: the five lists, then one u32.
+inline bool parsePhones(const uint8_t* p, uint32_t n, bool reply, std::vector<SeenPhone>* out) {
+    DialReader r(p, n);
+    if (reply) {
+        uint32_t error = r.u32();
+        if (!r.ok() || error != 0) return false;
+    }
+    std::vector<std::string> addresses;
+    std::vector<uint32_t> classes, security, connection;
+    if (!readNameList(r, 0) || !readNameList(r, &addresses) || !readNumbers(r, &classes) || !readNumbers(r, &security) || !readNumbers(r, &connection))
+        return false;
+    if (addresses.size() != connection.size() || addresses.size() != security.size()) return false;
+    for (size_t i = 0; i < addresses.size(); ++i) {
+        std::string address = colonAddress(addresses[i]);
+        if (!address.empty() && phoneConnected(connection[i]) && (security[i] == 7 || security[i] == 8)) {
+            SeenPhone phone; phone.address = address; phone.connection = connection[i];
+            out->push_back(phone);
+        }
+    }
+    return true;
+}
+
+inline bool isConnectedPhone(const std::vector<SeenPhone>& phones,const std::string& address) {
+    for(size_t i=0;i<phones.size();++i)if(phones[i].address==address)return true;
+    return false;
+}
+
+// Only use a service explicitly advertised by this connected, paired phone.
+inline std::string advertisedStore(const uint8_t* p,uint32_t n,const std::string& expected) {
+    DialReader r(p,n);
+    if(r.u32()!=0 || !r.ok() || expected.empty() || colonAddress(r.str())!=expected)return "";
+    std::vector<std::string> names;
+    if(!readNameList(r,&names))return "";
+    for(size_t i=0;i<names.size();++i)if(sameStoreService(names[i]))return names[i];
+    return "";
+}
+
+// Some GAP versions omit custom SDP records. A single connected, paired
+// device can be tried once by Store service name, never by a generic profile.
+inline bool singleStoreTarget(const std::vector<SeenPhone>& phones,const std::string& expected){
+    return phones.size()==1 && !expected.empty() && phones[0].address==expected;
+}
+
+inline bool parseCarConnect(const uint8_t* p, uint32_t n, std::string* address, std::string* service, uint32_t* error) {
+    DialReader r(p, n);
+    *address = colonAddress(r.str());
+    *service = r.str();
+    *error = r.u32();
+    return r.ok() && !address->empty();
+}
+
+inline int carDialSelfCheck() {
+    if (colonAddress("aa:bb:cc:dd:ee:ff") != "AA:BB:CC:DD:EE:FF") return 1;
+    if (!colonAddress("zz").empty() || phoneConnected(1) || !phoneConnected(2)) return 2;
+    if (!sameStoreService("nbtstoredebug") || !sameStoreService("F861B20A-C7B1-4CF3-8908-59B049A1B8D0")) return 3;
+    if (sameStoreService("HFP") || sameStoreService("00001101-0000-1000-8000-00805F9B34FB")) return 4;
+    std::vector<SeenPhone> phones;
+    SeenPhone phone;phone.address="AA:BB:CC:DD:EE:FF";phone.connection=2;phones.push_back(phone);
+    if (!isConnectedPhone(phones,phone.address) || isConnectedPhone(phones,"11:22:33:44:55:66")) return 5;
+    return 0;
+}
+
+}  // namespace npm_companion
+#endif
