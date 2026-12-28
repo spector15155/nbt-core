@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 
 import release
+import system_packages
 from build_companion import signing_key
 
 
@@ -30,6 +31,7 @@ def main():
         staged = Path(temp) / "release"
         release.make_bundle(assets, staged, args.version, key)
         release.verify_bundle(staged, args.version, public)
+        system_packages.export(assets, staged, key)
         for group in ("store", "companion"):
             (assets / group).rename(staged / group)
         staged.rename(out)

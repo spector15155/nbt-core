@@ -20,7 +20,28 @@ cryptography and the existing release signing setup. To reproduce the first prev
 `python tools/build_preview.py ../nbt-store-manager/dist/v0.2.12 0.2.12 0.2.13`.
 The output includes the compatibility kit and separate companion and store directories. The release key and QNX toolchain are external.
 
-## Preview 0.2.58-dev
+## Standalone packages
+
+Android 0.4.0-beta.2 includes both signed components offline. Select **Core and Store versions**
+to change either one. Use the main setup button for both components and the boot switch.
+Older .nbtkit downloads remain selectable in Legacy releases.
+
+From the build checkout run these commands with independent asset directories.
+
+```sh
+python tools/system_packages.py nbt-core PATH_TO_CORE_ASSETS dist/core
+python tools/system_packages.py nbt-store-hmi PATH_TO_STORE_ASSETS dist/store
+```
+
+Core assets contain only companion/. Store assets contain the HMI archive and the matching
+native installation and recovery helpers. The system .nbtpkg profile wraps a stored payload.zip,
+a canonical manifest.json and a signature.rsa. RSA SHA-256 covers the NBT-SYSTEM-PACKAGE-1
+domain followed by a newline and the manifest. The manifest binds role, version and payload hash.
+The privileged installer is separate from the plugin placement parser. For Bluetooth Store
+installation the running Core still checks the exact pinned Store archive. Use ENET for a
+different signed Store build. Bench testing remains necessary.
+
+## Earlier combined preview 0.2.58-dev
 
 Use Android 0.4.0-beta.1 with the 0.2.13 preview kit. Connect ENET while parked,
 select the kit, then apply setup with or without iDrive Store. Existing enrollment is
