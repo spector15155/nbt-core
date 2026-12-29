@@ -640,6 +640,12 @@ int updateInstalled(const npm::Layout& l,const std::string& binary,const npmcomp
 extern int coreWorkerMain(int,char**);
 int main(int argc,char** argv){
     struct utsname u;if(geteuid()!=0 || uname(&u)!=0 || strcmp(u.sysname,"QNX") || (strcmp(u.nodename,"hu-omap") && strncmp(u.nodename,"hu-omap.",8)))return 2;
+    // The local speed reader is part of Core, independent of the Store UI.
+    if(argc==2 && !strcmp(argv[1],"vehicle-speed")){
+        struct stat pipeInfo;
+        if(fstat(3,&pipeInfo) || !S_ISFIFO(pipeInfo.st_mode))return 2;
+        return coreWorkerMain(argc,argv);
+    }
     // Local IPC uses a fresh process. Preserve the HMI parent PID and inherited pipes.
     if((argc==5 && !strcmp(argv[1],"ui") && nbtcore::localAction(argv[2])) ||
        (argc==7 && !strcmp(argv[1],"phone-plugin") && nbtcore::pluginAction(argv[2]))){
