@@ -51,6 +51,7 @@
 #if defined(NBTPM_PLUGIN_CONTROL)
 #include "ui_catalog.hpp"
 static bool controlUnload=false;
+static unsigned registrationRecovery=0;
 static std::string controlName;
 #endif
 
@@ -631,6 +632,23 @@ void data(void* self, void* stream) {
         npm::manual::LoadView verdict=npm::manual::loadStatus(view,raw,target,ours);
 #endif
         if(verdict==npm::manual::LoadUnrelated)return;
+#if defined(NBTPM_PLUGIN_CONTROL)
+        // Recover only the correlated duplicate registration response. A timeout,
+        // other error or explicit Stop never initiates a load.
+        if((!controlUnload && !registrationRecovery && verdict==npm::manual::LoadErrorSeen &&
+            raw[20]==9 && view.used==36 && raw[34]==1 && raw[35]==0) ||
+           (registrationRecovery==1 && controlUnload && verdict==npm::manual::LoadAccepted)){
+            pthread_mutex_lock(&lock);
+            ++registrationRecovery;controlUnload=registrationRecovery==1;
+            loadSendRc=-999;
+            pthread_mutex_unlock(&lock);
+            stage(controlUnload?"unload_request":"load_request");
+            int rc=pluginRequest(controlUnload);
+            pthread_mutex_lock(&lock);loadSendRc=rc;pthread_mutex_unlock(&lock);
+            if(rc!=0){releaseClient();finish(controlUnload?"unload_send_failed":"load_send_failed");}
+            stage(controlUnload?"unload_reply":"load_reply");return;
+        }
+#endif
         fprintf(stderr,"PluginLoad reply: operation=%u payload_hex=",unsigned(raw[20]));
         for(size_t i=32;i<view.used && i<64;++i)fprintf(stderr,"%02x",unsigned(raw[i]));
         fprintf(stderr,"\n");

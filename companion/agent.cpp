@@ -644,6 +644,8 @@ int main(int argc,char** argv){
     if((argc==5 && !strcmp(argv[1],"ui") && nbtcore::localAction(argv[2])) ||
        (argc==7 && !strcmp(argv[1],"phone-plugin") && nbtcore::pluginAction(argv[2]))){
         try{
+            // Inventory only reads manifests and publishes a parent-bound snapshot.
+            if(argc==5 && !strcmp(argv[2],"browse"))return coreWorkerMain(argc,argv);
             npm::Layout device;
             npmcompanion::AgentConfig config=npmcompanion::installedAgent(device);
             if(!npmApprovedHmiProfile(config.firmware) || npm::deviceFingerprint(device)!=config.firmware)return 2;
@@ -655,7 +657,13 @@ int main(int argc,char** argv){
             const bool boot=argc==2 && !strcmp(argv[1],"boot");
             // Wait in the standalone boot process, before opening settings, locks or logs.
             // HMI and manual starts never wait here.
-            if(boot)for(unsigned i=0;i<150;++i)usleep(100000);
+            if(boot){
+                for(unsigned i=0;i<450;++i){
+                    if(i>=50 && access("/fs/sda1/opt/nbtpm-bt/config",R_OK)==0 &&
+                       access("/fs/sda0/opt/hmi/ID5/bin/HmiMain3D",R_OK)==0)break;
+                    usleep(100000);
+                }
+            }
             npm::Layout l;npmcompanion::AgentConfig c=npmcompanion::installedAgent(l);
             npm::need(npmApprovedHmiProfile(c.firmware),"BT011","Incompatible HMI layout");prefix="/dev/shmem/nbtpm-bt-"+c.session;
             if(argc==2 && !strcmp(argv[1],"tile-follow"))return runTile(l);
@@ -705,10 +713,14 @@ int main(int argc,char** argv){
             catch(const std::exception& failure){
                 // During cold boot the Bluetooth service may start later than HMI.
                 // A fresh process image discards DSI callbacks from the failed attempt.
-                if(firstBoot && !ready && !stopped && pendingBinary.empty() &&
+                const char* retryCount=getenv("NBT_BOOT_RETRY");
+                unsigned attempts=retryCount?unsigned(atoi(retryCount)):0;
+                if((firstBoot || retryBoot) && attempts<4 && !ready && !stopped && pendingBinary.empty() &&
                    npmcompanion::installedAgent(l).digest==c.digest){
-                    fprintf(stderr,"Bluetooth startup failed, retrying once: %.240s\n",failure.what());
+                    fprintf(stderr,"Bluetooth startup failed, retrying: %.240s\n",failure.what());
                     const std::string exe=npmcompanion::agentHome(l)+"/agent";
+                    char count[12];snprintf(count,sizeof(count),"%u",attempts+1);
+                    if(setenv("NBT_BOOT_RETRY",count,1)!=0)throw;
                     isolateAgentDescriptors();
                     if(!stopped)execl(exe.c_str(),exe.c_str(),"serve-installed","boot-retry",(char*)0);
                 }
