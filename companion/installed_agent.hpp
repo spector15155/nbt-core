@@ -191,7 +191,8 @@ inline void publishAgentEntry(const npm::Layout& l,bool enabled){
     const std::string blob((const char*)agentEntryBlob,sizeof(agentEntryBlob));
     if(npm::independentAgentEntry(l,true)){
         const std::string installed=npm::sha(dir+lib);
-        const bool previous=installed=="328628293e7b6d3bcc194984b8ea8f0bf98f602bf94b83bb1966180c92308915" ||
+        const bool previous=installed=="a7339330db5b9122f7ca483cc14f133b17aef7095741df0cfda0396ea10ca24e" ||
+                            installed=="328628293e7b6d3bcc194984b8ea8f0bf98f602bf94b83bb1966180c92308915" ||
                             installed=="7a7189a92016a64fc1560cc7a4f7082cc884c86c88a7c6eecf1f4838f5db54bd" ||
                             installed=="9818913bcbe94c26c50a5d88c11ba7690d3bb639b55671d5d135853a35b0fc33" ||
                             installed=="fffaa1b0b0857a6dbc914d1dfad9139d49aeeda822835a13d628c0d0a01530b2";

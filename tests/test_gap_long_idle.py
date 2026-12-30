@@ -136,6 +136,35 @@ int main(){
         state.dialBusy=true;state.serialWake(mac,6000);
         assert(state.queuedPeer==mac);
     }
+    {
+        GapService service;
+        GapService::Impl& state=*service.impl_;
+        state.registered=true;state.storeOnly=true;state.dialHanded=true;state.dialAddress=mac;
+        Client client;client.owner=&state;
+        for(int i=0;i<2;++i){
+            std::vector<uint8_t> v;
+            Client::putString(v,"paired");Client::putString(v,i?mac:"11:22:33:44:55:66");
+            Client::putString(v,kStoreServiceName);
+            GapService::Impl::data(&client,0x204,kGapServiceRequest,&v[0],v.size());
+            assert(service.reconnectRequested()==(i==1));
+        }
+        service.confirmSession();
+        assert(!service.reconnectRequested());
+        service.releaseCarLink(true);
+        assert(!state.dialHanded && state.knockUntil && state.dialAddress==mac);
+    }
+    {
+        GapService service;
+        GapService::Impl& state=*service.impl_;
+        Client client;state.client=&client;state.storeOnly=true;
+        assert(state.state.begin(0,"") && state.state.beginDialCheck());
+        state.initialDiscovery=false;state.dialBusy=true;
+        state.dialPhase=GapService::Impl::DialDevices;state.dialNotBefore=0;
+        Candidate result;
+        assert(!service.pollCarLink(result));
+        assert(!state.dialBusy && state.dialAddress.empty() && state.knockUntil);
+        state.client=0;state.state.stopped();
+    }
     for(unsigned count=1;count<=2;++count){
         GapService::Impl gap;
         SeenPhone phone;phone.address=mac;phone.connection=2;

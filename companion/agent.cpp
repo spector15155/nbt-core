@@ -323,11 +323,12 @@ public:
         state.message=state.autostart?"Agent autostart enabled. Store autostart is independent.":"Agent autostart disabled. The current agent keeps running until stopped or the HU shuts down.";return state;
     }
 };
-bool readExact(nbt_companion::TlsStream& stream,void* buffer,unsigned length,uint64_t expiry,bool idle=false,const npm_companion::Candidate* link=0){
+bool readExact(nbt_companion::TlsStream& stream,void* buffer,unsigned length,uint64_t expiry,bool idle=false,const npm_companion::Candidate* link=0,const npm_companion::GapService* gap=0){
     unsigned done=0;uint64_t packetDeadline=idle?expiry:std::min(expiry,npmcompanion::nowMs()+20000);
     while(done<length && !stopped && npmcompanion::nowMs()<packetDeadline){
         int n=stream.Read((char*)buffer+done,int(std::min(16384U,length-done)),idle && !done?4000:1000);
         if(n==nbt_companion::TlsStream::Timeout){
+            if(!done && idle && gap && gap->reconnectRequested())return false;
             struct stat node;
             if(link && (lstat(link->node.path.c_str(),&node)!=0 ||
                     uint64_t(node.st_dev)!=link->node.device || uint64_t(node.st_ino)!=link->node.inode))return false;
@@ -420,7 +421,7 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
         const npm_companion::State state=gap.state();
         npm::need(state!=npm_companion::Failed,"BT010",gap.lastError());
         if(state==npm_companion::DialReady)break;
-        if(persistent && state==npm_companion::CheckingDial){
+        if(persistent && (state==npm_companion::CheckingDial || state==npm_companion::Registering)){
             npm_companion::Candidate unused;
             gap.pollCarLink(unused);
         }
@@ -478,6 +479,7 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
         // A registered service can still be unable to receive a phone knock.
         // Both modes use the same car-opened channel for authenticated traffic.
         reconnect=authenticated && persistent;
+        if(reconnect)gap.confirmSession();
         try{if(authenticated){
             publish(session,ttl,"connected","Mutually authenticated phone connected",true);
             runtime.authenticatedPin=phonePin;
@@ -489,13 +491,14 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
             npmcompanion::Session protocol(session,inbox,runtime,owner);
             unsigned frames=0;
             while(!stopped && npmcompanion::nowMs()<expires && ++frames<=8192){
-                std::string h(npmcompanion::HeaderSize,'\0');if(!readExact(stream,&h[0],unsigned(h.size()),expires,true,&candidate)){
+                std::string h(npmcompanion::HeaderSize,'\0');if(!readExact(stream,&h[0],unsigned(h.size()),expires,true,&candidate,persistent?&gap:0)){
                     fprintf(stderr,"Bluetooth header ended after %u frames: %.200s\n",frames-1,stream.LastError().c_str());break;
                 }
                 npmcompanion::Frame frame=npmcompanion::header(h);unsigned length=npmcompanion::be32((const unsigned char*)h.data()+16);frame.data.resize(length);
                 if(length && !readExact(stream,&frame.data[0],length,expires)){
                     fprintf(stderr,"Bluetooth read failed: frame=%u bytes=%u %.200s\n",frames,length,stream.LastError().c_str());break;
                 }
+                if(persistent)gap.confirmSession();
                 if(!writeExact(stream,npmcompanion::encode(protocol.dispatch(frame)))){
                     fprintf(stderr,"Bluetooth reply failed: frame=%u bytes=%u %.200s\n",frames,length,stream.LastError().c_str());break;
                 }
@@ -525,6 +528,7 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
           const std::string peer=candidate.address;
           if(!peer.empty() && npmcompanion::installedAgent(layout).session==session){
               fprintf(stderr,"Reopening outbound Bluetooth service after session close\n");
+              if(startedAtBoot)setenv("NBT_STARTED_AT_BOOT","1",1);
               isolateAgentDescriptors();
               if(!stopped)execl(exe.c_str(),exe.c_str(),"serve-installed","0",peer.c_str(),(char*)0);
               fprintf(stderr,"Cannot reopen Bluetooth service: %d\n",errno);
@@ -665,7 +669,8 @@ int main(int argc,char** argv){
             // HMI and manual starts never wait here.
             if(boot){
                 for(unsigned i=0;i<450;++i){
-                    if(i>=50 && access("/fs/sda1/opt/nbtpm-bt/config",R_OK)==0 &&
+                    if(i>=50 && access("/var/opt/nbtpm",R_OK|W_OK)==0 &&
+                       access("/dev/shmem",W_OK)==0 && access("/fs/sda1/opt/nbtpm-bt/config",R_OK)==0 &&
                        access("/fs/sda0/opt/hmi/ID5/bin/HmiMain3D",R_OK)==0)break;
                     usleep(100000);
                 }
@@ -712,7 +717,10 @@ int main(int argc,char** argv){
                 startedAtBoot=true;
                 fprintf(stderr,"Agent autostart: %s\n",firstBoot?"starting":"second attempt");
             }
-            if(argc==4)usleep(700000);
+            if(argc==4){
+                startedAtBoot=getenv("NBT_STARTED_AT_BOOT")!=0;
+                usleep(700000);
+            }
             if(!stopped && argc==3)scheduleTile(l);
             bool ready=false;
             try{result=stopped?0:serve(c.session,c.pin,0,true,argc==4?argv[3]:"",&ready);}

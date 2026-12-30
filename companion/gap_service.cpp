@@ -90,10 +90,10 @@ struct GapService::Impl {
     std::string returnPeer,authenticatedPeer;
     uint64_t serialCooldown;
     uint64_t retryAt;
-    bool dialHanded, dialBusy;
+    bool dialHanded, dialBusy, newRequest;
     Impl() : client(NULL), registered(false), registrationAttempted(false), registrationComplete(false),
         deregisterDone(false), deregisterError(0xffffffffu), dialPhase(DialIdle), phoneIndex(0), initialDiscovery(true), storeOnly(false), requireSolePeer(false), advertisedOnly(false), queuedUntil(0), dialNotBefore(0), knockUntil(0),
-        nextDial(0), serialCooldown(0), retryAt(0), dialHanded(false), dialBusy(false) {
+        nextDial(0), serialCooldown(0), retryAt(0), dialHanded(false), dialBusy(false), newRequest(false) {
         pthread_mutex_init(&mutex, NULL);
     }
     ~Impl() { pthread_mutex_destroy(&mutex); }
@@ -245,7 +245,7 @@ struct GapService::Impl {
         pthread_mutex_lock(&self->mutex);
         // DSI can detach and reattach while HMI stays up. Its subscriptions
         // belong to the old attachment, so restore them on the new one.
-        if(self->storeOnly && (self->state.state()==Waiting || self->state.state()==DialReady)){
+        if(self->storeOnly && (self->state.state()==Waiting || self->state.state()==DialReady || self->state.state()==CheckingDial)){
             self->state=GapServiceState();
             self->state.begin(monotonicMs(),"");
             self->registered=false;
@@ -258,6 +258,7 @@ struct GapService::Impl {
         }
         if (self->state.state() != Registering) { pthread_mutex_unlock(&self->mutex); return; }
         self->registrationComplete = false;
+        self->wake.notify();
         self->registrationAttempted = true;
         pthread_mutex_unlock(&self->mutex);
         c->notify(kInfDeviceListChanged);
@@ -323,6 +324,10 @@ struct GapService::Impl {
                     self->serialWake(address,now);
                     self->wake.notify();
                 }else if(sameStoreService(service) && !colonAddress(address).empty()){
+                    // A stale RFCOMM node can survive phone disconnect. Only a
+                    // fresh Store request by this very peer may retire an idle link.
+                    if(self->storeOnly && self->dialHanded && id==kGapServiceRequest &&
+                       colonAddress(address)==self->dialAddress)self->newRequest=true;
                     if((self->storeOnly || self->state.state()==DialReady || id==kGapServiceRequestError) && (id==kGapServiceRequest || id==kGapServiceRequestComplete || id==kGapServiceRequestError))
                         self->queueDial(address,now,"store service request");
                     if(!self->storeOnly && self->state.state()!=DialReady && !self->state.event(id,address,service,now))
@@ -512,6 +517,11 @@ void GapService::waitForWork(int maxMs) const {
     pthread_mutex_lock(&impl_->mutex);
     const uint64_t now=monotonicMs();
     int delay=maxMs;
+    if(impl_->storeOnly && impl_->state.state()==Registering){
+        uint64_t limit=impl_->state.deadlineMs()-7000;
+        int remaining=now<limit?int(limit-now):0;
+        if(delay<0 || remaining<delay)delay=remaining;
+    }
     if(impl_->state.waitingForNode() || impl_->dialPhase==Impl::DialNode){
         if(delay<0 || delay>100)delay=100;
     }else if(impl_->dialBusy || impl_->knockUntil){
@@ -539,6 +549,20 @@ void GapService::resumePeer(const std::string& peer,bool authenticated) {
     impl_->wake.notify();
 }
 
+void GapService::confirmSession(){
+    pthread_mutex_lock(&impl_->mutex);
+    impl_->newRequest=false;
+    impl_->authenticatedPeer=impl_->dialAddress;
+    pthread_mutex_unlock(&impl_->mutex);
+}
+
+bool GapService::reconnectRequested() const {
+    pthread_mutex_lock(&impl_->mutex);
+    bool requested=impl_->newRequest;
+    pthread_mutex_unlock(&impl_->mutex);
+    return requested;
+}
+
 void GapService::releaseCarLink(bool authenticated) {
     pthread_mutex_lock(&impl_->mutex);
 
@@ -547,6 +571,7 @@ void GapService::releaseCarLink(bool authenticated) {
     Client* client=impl_->client;
     if(authenticated && !peer.empty())impl_->authenticatedPeer=peer;
     impl_->dialHanded = false;
+    impl_->newRequest=false;
     impl_->queuedPeer.clear();impl_->retryAt=0;impl_->requireSolePeer=false;
     impl_->dialBusy = false;
     impl_->dialPhase = Impl::DialIdle;
@@ -587,6 +612,11 @@ bool GapService::pollCarLink(Candidate& out) {
     if (!impl_->client) return false;
     pthread_mutex_lock(&impl_->mutex);
     State phase=impl_->state.state();
+    if(impl_->storeOnly && phase==Registering && monotonicMs()+7000>=impl_->state.deadlineMs()){
+        impl_->state.beginDialCheck();
+        impl_->initialDiscovery=true;
+        phase=impl_->state.state();
+    }
     if ((!impl_->registered && phase!=CheckingDial && phase!=DialReady) || impl_->dialHanded) { pthread_mutex_unlock(&impl_->mutex); return false; }
     uint64_t now = monotonicMs();
     if(impl_->dialBusy && impl_->dialPhase==Impl::DialServices && now>=impl_->dialNotBefore){
@@ -603,6 +633,7 @@ bool GapService::pollCarLink(Candidate& out) {
         if (lstat(kCarDialNode, &st) == 0 && S_ISCHR(st.st_mode)) {
             pthread_mutex_lock(&impl_->mutex);
             impl_->dialHanded = true;
+            impl_->newRequest=false;
             out = Candidate(NodeIdentity(kCarDialNode, uint64_t(st.st_dev), uint64_t(st.st_ino)), impl_->dialAddress);
             pthread_mutex_unlock(&impl_->mutex);
             return true;
@@ -625,6 +656,14 @@ bool GapService::pollCarLink(Candidate& out) {
             impl_->retryAt=0;
             impl_->queueDial(impl_->returnPeer,now,"previous authenticated session");
         }
+    }
+    // A reattached GAP service may reject registration while the first
+    // device-list query is lost. Retry that readiness check, never a dial.
+    if(phase==CheckingDial && !impl_->dialBusy && !impl_->knockUntil &&
+       impl_->dialPhase==Impl::DialIdle && !impl_->initialDiscovery){
+        impl_->dialAddress.clear();
+        impl_->dialNotBefore=now+1000;
+        impl_->knockUntil=impl_->dialNotBefore+kKnockWindowMs;
     }
     if(impl_->initialDiscovery && !impl_->dialBusy && impl_->dialPhase==Impl::DialIdle && !impl_->knockUntil){
         impl_->initialDiscovery=false;
