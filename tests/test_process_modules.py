@@ -37,6 +37,11 @@ int main(int argc,char**argv){assert(argc==2);Fake api(argv[1]);
         if(mode=="present" || mode=="inode" || mode=="nonelf")assert(state=="present");
         else if(mode=="unresolved" || mode=="long" || mode=="control" || mode=="churn" || mode=="restart" || mode=="noelf")assert(state=="unknown");
         else assert(state=="not_observed" && o.processStable && o.mapsStable && !o.first.unresolved && !o.second.unresolved);
+        if(mode=="agent" || mode=="present"){
+            Fake core(argv[1]);Observation entry=inspect(core,123,7,99,true);
+            assert(std::string(presence(entry))==(mode=="agent"?"present":"not_observed"));
+            assert(!entry.first.inodeMatches);
+        }
         if(mode=="anonymous")assert(o.first.total!=o.second.total && o.mapsStable);
         if(mode=="inode" || mode=="nonelf")assert(o.first.inodeMatches && !o.first.pathMatches);
         if(mode=="present")assert(o.first.pathMatches && !o.first.inodeMatches);

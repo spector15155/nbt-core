@@ -60,7 +60,7 @@ def main():
             h.write('};\n')
     output=BUILD/'nbtpm-companion' 
     import re
-    if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-dev", VERSION):
+    if not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-dev)?", VERSION):
         raise ValueError("Invalid agent build version")
     (BUILD/"agent_build_version.hpp").write_text(
         f'static const char kInstalledAgentVersion[]="{VERSION}";\n', encoding="ascii", newline="\n")
@@ -70,7 +70,12 @@ def main():
         '-march=armv7-a','-mfpu=vfpv3','-mfloat-abi=softfp','-DNBTPM_LAB','-DNBTPM_PLUGIN_CONTROL',
         '-Dmain=coreWorkerMain','-c','-o',str(worker),str(ROOT/'src/main.cpp'),'-lang-c++'],
         env=environment,check=True)
-    command=[str(sdk/'usr/bin/qcc.exe'),'-Vgcc_ntoarmv7le_cpp','-O2','-Wall','-D_QNX_SOURCE','-DNBTPM_COMPANION_LAB','-DNBTPM_AGENT_BUILD_VERSION','-march=armv7-a','-mfpu=vfpv3','-mfloat-abi=softfp','-I'+str(BUILD),'-I'+str(ROOT/'companion'),'-o',str(output),str(ROOT/'companion/agent.cpp'),str(ROOT/'companion/gap_service.cpp'),str(worker),str(ROOT/'build/ui-preview/plugin_control.o'),str(tls),'-lcrypto','-lz','-lsocket','-lang-c++']
+    control=BUILD/'agent_control.o'
+    subprocess.run([str(sdk/'usr/bin/qcc.exe'),'-Vgcc_ntoarmv7le_cpp','-O2','-D_QNX_SOURCE',
+        '-march=armv7-a','-mfpu=vfpv3','-mfloat-abi=softfp','-DNBTPM_PLUGIN_CONTROL',
+        '-DNBTPM_CORE_ENTRY','-Dmain=discoveryMain','-c','-o',str(control),str(ROOT/'src/manual_discovery.cpp'),'-lang-c++'],
+        env=environment,check=True)
+    command=[str(sdk/'usr/bin/qcc.exe'),'-Vgcc_ntoarmv7le_cpp','-O2','-Wall','-D_QNX_SOURCE','-DNBTPM_COMPANION_LAB','-DNBTPM_AGENT_BUILD_VERSION','-march=armv7-a','-mfpu=vfpv3','-mfloat-abi=softfp','-I'+str(BUILD),'-I'+str(ROOT/'companion'),'-o',str(output),str(ROOT/'companion/agent.cpp'),str(ROOT/'companion/gap_service.cpp'),str(worker),str(control),str(tls),'-lcrypto','-lz','-lsocket','-lang-c++']
     subprocess.run(command,env=environment,check=True)
     raw=output.read_bytes();assert raw[:7]==b'\x7fELF\x01\x01\x01' and struct.unpack_from('<HH',raw,16)==(2,40)
     assert len(raw)<=8*1024*1024,'Agent exceeds explicit RAM upload budget'

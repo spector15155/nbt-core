@@ -7,11 +7,10 @@
 namespace npmcompanion {
 inline unsigned releaseNumber(const std::string& version){
     unsigned major,minor,patch;
-    char extra;
-    if(sscanf(version.c_str(),"%3u.%3u.%3u-dev%c",&major,&minor,&patch,&extra)!=3)return 0;
+    if(sscanf(version.c_str(),"%3u.%3u.%3u",&major,&minor,&patch)!=3)return 0;
     std::ostringstream canonical;
-    canonical<<major<<"."<<minor<<"."<<patch<<"-dev";
-    if(canonical.str()!=version)return 0;
+    canonical<<major<<"."<<minor<<"."<<patch;
+    if(canonical.str()!=version && canonical.str()+"-dev"!=version)return 0;
     return major*1000000+minor*1000+patch;
 }
 inline bool authenticRelease(const std::string& version,const std::string& digest,const std::string& signature){

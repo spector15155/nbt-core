@@ -23,7 +23,7 @@ inline bool hmiName(const std::string& value){return safeName(value) && value.su
 inline bool same(const Identity& a,const Identity& b){return a.pid && a.pid==b.pid && a.started && a.started==b.started && a.base==b.base;}
 inline bool ordered(const Segment& a,const Segment& b){return a.address<b.address;}
 // API implementations must perform only read-only process inspection.
-template<class Api> Snapshot scan(Api& api,uint64_t storeDevice,uint64_t storeInode){
+template<class Api> Snapshot scan(Api& api,uint64_t storeDevice,uint64_t storeInode,bool core=false){
     std::vector<Segment> maps=api.maps();need(!maps.empty() && maps.size()<=MaxMaps,"PM029","Invalid process map count");
     std::sort(maps.begin(),maps.end(),ordered);Snapshot out;out.total=unsigned(maps.size());std::ostringstream canonical;
     for(size_t i=0;i<maps.size();++i){const Segment& s=maps[i];
@@ -36,18 +36,18 @@ template<class Api> Snapshot scan(Api& api,uint64_t storeDevice,uint64_t storeIn
         if(resolved)++out.resolved;else{++out.unresolved;name="unresolved";}
         // NpmManagerAgent is a separate application and can stay loaded during Store updates.
         const std::string file=name.substr(name.rfind('/')==std::string::npos?0:name.rfind('/')+1);
-        bool pathMatch=resolved && (file=="libNpmManager.so" || file=="NpmManager" ||
-                                    file=="libNpmManager.so (deleted)");
+        bool pathMatch=resolved && (core ? (file=="libNpmManagerAgent.so" || file=="NpmManagerAgent" || file=="libNpmManagerAgent.so (deleted)") : (file=="libNpmManager.so" || file=="NpmManager" ||
+                                    file=="libNpmManager.so (deleted)"));
         if(pathMatch){++out.pathMatches;if(out.storePath.empty())out.storePath=name;}
         canonical<<s.address<<":"<<s.size<<":"<<s.flags<<":"<<s.offset<<":"<<s.device<<":"<<s.inode<<":"<<name<<"\n";
     }
     out.digest=shaBytes(canonical.str());return out;
 }
 struct Observation { Identity before,after;Snapshot first,second;bool processStable,mapsStable;std::string executable,executableAfter;Observation():processStable(false),mapsStable(false){} };
-template<class Api> Observation inspect(Api& api,unsigned pid,uint64_t device,uint64_t inode){
+template<class Api> Observation inspect(Api& api,unsigned pid,uint64_t device,uint64_t inode,bool core=false){
     Observation out;out.before=api.identity();out.executable=api.executable();
     need(out.before.pid==pid && out.before.started && hmiName(out.executable),"PM029","The selected process is not an identified HMI");
-    out.first=scan(api,device,inode);out.second=scan(api,device,inode);out.after=api.identity();
+    out.first=scan(api,device,inode,core);out.second=scan(api,device,inode,core);out.after=api.identity();
     out.executableAfter=api.executable();out.processStable=same(out.before,out.after) && out.executableAfter==out.executable;
     out.mapsStable=out.first.elf && out.first.elf==out.second.elf && out.first.digest==out.second.digest;
     return out;

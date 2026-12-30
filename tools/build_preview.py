@@ -15,6 +15,7 @@ def main():
     parser.add_argument("previous", type=release.validate_version)
     parser.add_argument("version", type=release.validate_version)
     parser.add_argument("--sdk", type=Path, default=Path(os.environ.get("QNX_BASE", "C:/QNX650")))
+    parser.add_argument("--stable", action="store_true")
     args = parser.parse_args()
     if release.number(args.version) <= release.number(args.previous):
         parser.error("Choose a newer compatibility kit version")
@@ -27,7 +28,7 @@ def main():
         parser.error("Output already exists")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         assets = Path(temp) / "app/src/main/assets"
-        release.build(assets, args.sdk.resolve(), prior)
+        release.build(assets, args.sdk.resolve(), prior, stable=args.stable)
         staged = Path(temp) / "release"
         release.make_bundle(assets, staged, args.version, key)
         release.verify_bundle(staged, args.version, public)

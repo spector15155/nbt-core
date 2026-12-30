@@ -753,7 +753,11 @@ int main(int argc, char** argv) {
         uname(&u) || strcmp(u.sysname,"QNX") ||
         (strcmp(u.nodename,"hu-omap") && strncmp(u.nodename,"hu-omap.",8))) return 1;
 #if defined(NBTPM_PLUGIN_CONTROL)
-    if(!npm::uicatalog::thirdPartyId(argv[2]))return 1;
+    if(!npm::uicatalog::thirdPartyId(argv[2])
+#ifdef NBTPM_CORE_ENTRY
+       && strcmp(argv[2],"NpmManagerAgent")
+#endif
+    )return 1;
     controlUnload=strcmp(argv[1],"plugin-unload")==0;controlName=argv[2];
 #endif
     setvbuf(stdout,0,_IONBF,0);

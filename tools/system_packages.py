@@ -47,6 +47,10 @@ def export_component(assets, dest, key, name):
     if core:
         message = ("NBT-AGENT-1\n" + info["version"] + "\n" + info["sha256"] + "\n").encode()
         key.public_key().verify(data["companion/agent.sig"], message, padding.PKCS1v15(), hashes.SHA256())
+        # Older Bluetooth receivers require the -dev suffix on the wire.
+        if not info["version"].endswith("-dev"):
+            legacy = ("NBT-AGENT-1\n"+info["version"]+"-dev\n"+info["sha256"]+"\n").encode()
+            entries.append(("companion/legacy.sig",key.sign(legacy,padding.PKCS1v15(),hashes.SHA256())))
     else:
         pin = data["store-install/kit.sha256"].decode().strip()
         with zipfile.ZipFile(io.BytesIO(data["store/manager.zip"])) as store:

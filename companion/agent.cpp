@@ -21,6 +21,7 @@
 #include <signal.h>
 #include <poll.h>
 
+extern int discoveryMain(int,char**);
 namespace {
 volatile sig_atomic_t stopped=0;
 bool startedAtBoot=false;
@@ -81,6 +82,66 @@ void scheduleTile(const npm::Layout& l){
         pid_t child=spawn(agent.c_str(),3,map,&attr,args,env);close(null);
         fprintf(stderr,"aa-tile startup helper pid=%d\n",int(child));
     }catch(const std::exception& e){fprintf(stderr,"aa-tile unavailable: %.180s\n",e.what());}
+}
+
+// The previous agent owns a Bluetooth upgrade transaction. Only the newly
+// started executable has the matching RHMI resources. Wait outside the link loop.
+void scheduleEntry(const npm::Layout& l){
+    const std::string exe=npmcompanion::agentHome(l)+"/agent";
+    char* args[]={(char*)exe.c_str(),(char*)"control",(char*)"refresh-entry",0};
+    int map[]={0,1,2};inheritance attr;memset(&attr,0,sizeof(attr));
+    attr.flags=SPAWN_SETSIGMASK|SPAWN_SETSIGDEF|SPAWN_NOZOMBIE;
+    sigemptyset(&attr.sigmask);sigfillset(&attr.sigdefault);
+    char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib",(char*)"LC_ALL=C",0};
+    if(spawn(exe.c_str(),3,map,&attr,args,env)<0)fprintf(stderr,"Core menu worker unavailable\n");
+}
+void entryRequest(const npm::Layout& l,bool unload){
+    const std::string exe=npmcompanion::agentHome(l)+"/agent";
+    char* args[]={(char*)exe.c_str(),(char*)"control",(char*)(unload?"unload-entry":"load-entry"),0};
+    bool started=false,terminal=false;
+    std::string out=npmcompanion::runFixedHelper(exe,args,started,terminal,false);
+    npm::need(out.find("\nstatus=complete\n")!=std::string::npos,"BT011","Core menu request failed: "+out.substr(0,160));
+}
+void refreshEntry(const npm::Layout& l,const npmcompanion::AgentConfig& c){
+    // No autostart change and no Bluetooth service restart.
+    if(!npmcompanion::agentBootEnabled(l,c))return;
+    npm::OperationLock* lock=0;
+    for(unsigned i=0;i<80 && !lock;++i){
+        try{lock=new npm::OperationLock(l.settingsRoot);}
+        catch(const npm::Error&){if(i==79)throw;usleep(150000);}
+    }
+    struct Release{npm::OperationLock* p;~Release(){delete p;}} release={lock};
+    if(npmcompanion::installedAgent(l).session!=c.session || !npmcompanion::agentBootEnabled(l,c) ||
+       npmcompanion::agentLockPid(l)!=unsigned(getppid()))return;
+    const bool changed=!npmcompanion::startupReady(l,c);
+    if(changed)npmcompanion::publishAgentEntry(l,true);
+    std::vector<unsigned> hmi=npmcompanion::processes("HmiMain3D");
+    npm::need(hmi.size()==1,"BT011","Core refresh requires one HMI");
+    struct stat lib=npm::regular(npm::agentEntryDir(l)+"/libNpmManagerAgent.so",262144);
+    npm::QnxProcess proc(hmi[0]);
+    npm::modules::Observation state=npm::modules::inspect(proc,hmi[0],lib.st_dev,lib.st_ino,true);
+    npm::need(state.processStable,"BT011","HMI changed during Core refresh");
+    if(!changed && state.first.inodeMatches && state.second.inodeMatches)return;
+    if(state.first.pathMatches || state.second.pathMatches || state.first.inodeMatches || state.second.inodeMatches){
+        entryRequest(l,true);
+        for(unsigned i=0;i<40;++i){
+            usleep(100000);
+            npm::modules::Observation after=npm::modules::inspect(proc,hmi[0],lib.st_dev,lib.st_ino,true);
+            npm::need(after.processStable && npm::modules::same(state.before,after.before),"BT011","HMI changed during unload");
+            if(!after.first.pathMatches && !after.second.pathMatches && !after.first.inodeMatches && !after.second.inodeMatches)break;
+            npm::need(i<39,"BT011","Previous Core menu still loaded");
+        }
+    }
+    npm::need(npmcompanion::startupReady(l,c) && npmcompanion::agentBootEnabled(l,c) &&
+              npm::modules::same(state.before,proc.identity()),"BT011","Core changed before menu load");
+    entryRequest(l,false);
+    for(unsigned i=0;i<30;++i){
+        usleep(100000);
+        npm::modules::Observation after=npm::modules::inspect(proc,hmi[0],lib.st_dev,lib.st_ino,true);
+        if(after.processStable && npm::modules::same(state.before,after.before) &&
+           after.first.inodeMatches && after.second.inodeMatches){fprintf(stderr,"Core menu refreshed\n");return;}
+    }
+    throw npm::Error("BT011","Core menu mapping unconfirmed");
 }
 
 std::string prefix;
@@ -321,6 +382,7 @@ public:
         if(action=="remove"){npmcompanion::removeAgent(layout);stopped=1;state.message="Bluetooth agent and its phone enrollment removed. The store remains installed.";return state;}
         if(action=="enable" || action=="disable")npmcompanion::setAgentAutostart(layout,action=="enable");
         npmcompanion::AgentConfig c=npmcompanion::installedAgent(layout);state.installed=true;state.autostart=npmcompanion::startupReady(layout,c);
+        if(action=="enable")scheduleEntry(layout);
         if(action=="details"){state.message=agentInformation(layout,c,true);return state;}
         state.message=state.autostart?"Agent autostart enabled. Store autostart is independent.":"Agent autostart disabled. The current agent keeps running until stopped or the HU shuts down.";return state;
     }
@@ -433,6 +495,7 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
     npm::need((gap.registered() || outboundOnly) && !stopped,"BT010","Bluetooth registration and outbound readiness unconfirmed");
     publish(session,ttl,"waiting",outboundOnly?"Outbound RFCOMM ready; waiting for the paired phone":"Waiting for the enrolled phone to signal readiness",persistent && npm::exists(prefix+"-status"));
     if(readyAtBoot)*readyAtBoot=true;
+    if(persistent && !startedAtBoot && previousPeer.empty())scheduleEntry(layout);
     if(persistent && !previousPeer.empty())gap.resumePeer(previousPeer,true);
     Backend runtime(fp,expires,persistent);npmcompanion::Inbox inbox(layout,session);npm_companion::Candidate candidate;
     unsigned connections=0;
@@ -669,6 +732,13 @@ int main(int argc,char** argv){
             npm::need(npmApprovedHmiProfile(c.firmware),"BT011","Incompatible HMI layout");prefix="/dev/shmem/nbtpm-bt-"+c.session;
             if(argc==2 && !strcmp(argv[1],"tile-follow"))return runTile(l);
             if(!strcmp(argv[1],"control")){
+                if(argc==3 && !strcmp(argv[2],"refresh-entry")){refreshEntry(l,c);return 0;}
+                if(argc==3 && (!strcmp(argv[2],"load-entry") || !strcmp(argv[2],"unload-entry"))){
+                    npm::need(npmcompanion::startupReady(l,c) && npmcompanion::agentBootEnabled(l,c) &&
+                              npm::deviceFingerprint(l)==c.firmware,"BT011","Core entry unavailable");
+                    char* args[]={argv[0],(char*)(!strcmp(argv[2],"load-entry")?"plugin-load":"plugin-unload"),(char*)"NpmManagerAgent",0};
+                    return discoveryMain(3,args);
+                }
                 if(argc==3 && !strcmp(argv[2],"stop-installed")){
                     npmcompanion::markAgentStopped(l);
                     stopInstalledAgent(l);return 0;

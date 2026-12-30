@@ -75,7 +75,7 @@ def check_assets(assets, public):
     return store["version"], agent["version"]
 
 
-def build(assets, sdk, prior=None):
+def build(assets, sdk, prior=None, stable=False):
     host = sdk / "host/win32/x86"
     env = dict(os.environ, QNX_HOST=host.as_posix(), QNX_TARGET=(sdk / "target/qnx6").as_posix(),
                PATH=str(host / "usr/bin") + os.pathsep + os.environ["PATH"])
@@ -92,7 +92,7 @@ def build(assets, sdk, prior=None):
     if not (ROOT / "build/companion-tls/target/armv7/libnbt_companion_tls.a").exists():
         run(py, "tools/build_companion_tls.py")
     if prior:
-        env["NBT_BUILD_AGENT_VERSION"] = increment(number(prior[1].removesuffix("-dev"))) + "-dev"
+        env["NBT_BUILD_AGENT_VERSION"] = increment(number(prior[1].removesuffix("-dev"))) + ("" if stable else "-dev")
     assets.mkdir(parents=True)
     run(py, "tools/build_companion.py", "--android-root", assets.parents[3])
     for stem, target in HELPERS.items():
@@ -115,6 +115,8 @@ def build(assets, sdk, prior=None):
     from store_install_kit import STORE_VERSION
     if prior:
         STORE_VERSION = prior[0] if pin == prior[2] else increment(number(prior[0].removesuffix("-dev"))) + "-dev"
+    if stable and prior:
+        STORE_VERSION = increment(number(prior[0].removesuffix("-dev")))
     (store / "metadata.properties").write_bytes(
         f"version={STORE_VERSION}\narchive.sha256={digest(archive.read_bytes())}\nmanifest.sha256={pin}\n".encode())
 
