@@ -4,11 +4,11 @@
 #include "store_install.hpp"
 namespace npm {
 // Explicit, once per cold HMI instance, for this exact compiled kit only.
-// No file installation, remount, automatic restart or same-session retry.
+// Also allow a fresh explicit start after a verified, completed stop.
 class StoreSessionStart {
     // Check a live mapping before restart and its absence after unload.
     StoreInstall::Inactive mapped;
-    bool unloaded;
+    bool unloaded,resume,archived;
     Layout l;unsigned pid;StoreInstall::Inactive inactive;uint64_t started;
     std::string liveFirmware,fp,operation,history,checkpoint,attempt,arm;long issued;OperationLock* lock;bool begun,renewed,handed;
     StoreSessionStart(const StoreSessionStart&);StoreSessionStart& operator=(const StoreSessionStart&);
@@ -26,7 +26,8 @@ class StoreSessionStart {
     void stopped()const{
         const char* names[]={"hmi-disabled","volume-uncertain","registered-start.next-checkpoint"};
         for(unsigned i=0;i<3;++i)absent(state(names[i]));
-        historicalUnload(l,fp,started);
+        if(resume && !archived)need(historicalUnload(l,fp,started,pid),"PM035","Stop record changed");
+        else historicalUnload(l,fp,started);
         absent(l.state+"/pending");absent(l.state+"-plugin.lock");absent(parent(l.settings())+"/nbtpm-bootstrap.lock");
         std::vector<std::string> mounts=entries(l.root+"/mnt");for(size_t i=0;i<mounts.size();++i)if(mounts[i].substr(0,5)=="umass")absent(l.root+"/mnt/"+mounts[i]+"/NBT_SAFE_MODE");
         confirmApplicationVolume(l.root+"/fs/sda0",true);
@@ -40,21 +41,21 @@ class StoreSessionStart {
     }
     void journal(const char* name){writeNew(history+"/"+name,"NBTPM-STORE-SESSION-1\n"+operation+"\n"+storeKitDigest+"\n");sync();}
 public:
-    StoreSessionStart(const Layout& layout,const std::string& id,unsigned processId,StoreInstall::Inactive check,StoreInstall::Inactive running=0):mapped(running),unloaded(false),l(layout),pid(processId),inactive(check),started(0),operation(id),issued(0),lock(0),begun(false),renewed(false),handed(false){
+    StoreSessionStart(const Layout& layout,const std::string& id,unsigned processId,StoreInstall::Inactive check,StoreInstall::Inactive running=0):mapped(running),unloaded(false),resume(false),archived(false),l(layout),pid(processId),inactive(check),started(0),operation(id),issued(0),lock(0),begun(false),renewed(false),handed(false){
         need(id.size()==32 && id.find_first_not_of("0123456789abcdef")==std::string::npos && pid && check,"PM035","Invalid start identity");liveFirmware=deviceFingerprint(l);fp=storeJournalIdentity(l);
 #ifndef NBTPM_HOST
         need(npmApprovedHmiProfile(fp),"PM035","Incompatible HMI binaries");
 #endif
-        installed();process();stopped();checkpoint=text(state("boot-attempt"),256);
+        installed();process();resume=!mapped && historicalUnload(l,fp,started,pid);stopped();checkpoint=text(state("boot-attempt"),256);
         std::istringstream in(checkpoint);std::string magic,fingerprint,extra;
         need(bool(in>>magic>>fingerprint>>issued) && !(in>>extra) && magic=="NBTPM-BOOT-ATTEMPT-1" && fingerprint==fp && issued>0 && issued<=2147483647L,"PM035","Invalid previous checkpoint");
         time_t now=time(0);
-        if(!mapped)need(started/1000000000ULL>uint64_t(issued)+1 && now>0 && uint64_t(now)>uint64_t(issued)+60,"PM035","Wait for the previous permission to expire, then restart HMI normally before a separate manual trial");
+        if(!mapped && !resume)need(started/1000000000ULL>uint64_t(issued)+1 && now>0 && uint64_t(now)>uint64_t(issued)+60,"PM035","Wait for the previous permission to expire, then restart HMI normally before a separate manual trial");
         if(exists(state("hmi-attempt"))){attempt=text(state("hmi-attempt"),256);need(attempt==fp+"\n","PM035","Invalid native attempt");}
-        if(mapped)need(!attempt.empty() && !exists(state("hmi-arm")),"PM035","Restart requires a confirmed running Store with no pending start");
+        if(mapped || resume)need(!attempt.empty() && !exists(state("hmi-arm")),"PM035","Restart requires a confirmed running Store with no pending start");
         if(exists(state("hmi-arm"))){arm=text(state("hmi-arm"),256);std::ostringstream expected;expected<<"NBTPM-HMI-1 "<<fp<<" "<<issued<<"\n";need(arm==expected.str() && attempt.empty(),"PM035","Unknown reserved trial");}
         need(!attempt.empty() || !arm.empty(),"PM035","Prior trial evidence is incomplete");oldState();
-        std::ostringstream name;if(mapped)name<<"store-restart-"<<operation;else name<<"store-start-session-"<<started;history=l.settings()+"/"+name.str();absent(history);
+        std::ostringstream name;if(mapped)name<<"store-restart-"<<operation;else if(resume)name<<"store-resume-"<<operation;else name<<"store-start-session-"<<started;history=l.settings()+"/"+name.str();absent(history);
     }
     ~StoreSessionStart(){delete lock;}
     void begin(){need(!begun,"PM035","No repeated session start");lock=new OperationLock(l.settingsRoot);stopped();installed();process();oldState();absent(history);
@@ -63,6 +64,11 @@ public:
         writeNew(history+"/identity",identity.str());journal("attempt");begun=true;}
     void beforeUnload(){need(begun && !renewed,"PM035","Invalid unload boundary");stopped();installed();process();oldState();}
     void afterUnload(){unloaded=true;beforeUnload();
+        if(resume){
+            const char* names[]={"store-unload-result","store-unload-ack","store-unload-attempt"};
+            for(unsigned i=0;i<3;++i)need(fileRename(state(names[i]),history+"/"+names[i])==0,"PM035","Cannot archive completed stop");
+            sync();archived=true;
+        }
         writeNew(history+"/previous-boot-attempt",checkpoint);
         if(!attempt.empty())writeNew(history+"/previous-hmi-attempt",attempt);
         if(!arm.empty())writeNew(history+"/previous-hmi-arm",arm);
@@ -70,7 +76,7 @@ public:
         need(fileRename(state("boot-attempt"),history+"/retired-boot-attempt")==0,"PM035","Cannot retain previous checkpoint");
         if(!attempt.empty())need(fileRename(state("hmi-attempt"),history+"/retired-hmi-attempt")==0,"PM035","Cannot retain previous attempt");
         if(!arm.empty())need(fileRename(state("hmi-arm"),history+"/retired-hmi-arm")==0,"PM035","Cannot retain previous arm");
-        long now=(long)time(0);need((now>issued || (mapped && now==issued)) && now<=2147483647L,"PM035","Invalid current clock");std::ostringstream boot,next;
+        long now=(long)time(0);need((now>issued || ((mapped || resume) && now==issued)) && now<=2147483647L,"PM035","Invalid current clock");std::ostringstream boot,next;
         boot<<"NBTPM-BOOT-ATTEMPT-1 "<<fp<<" "<<now<<"\n";next<<"NBTPM-HMI-1 "<<fp<<" "<<now<<"\n";
         writeNew(state("boot-attempt"),boot.str());sync();writeNew(state("hmi-arm"),next.str());sync();journal("permission-issued");renewed=true;}
     void handoff(){need(renewed && !handed && lock,"PM035","No verified manual start permission");stopped();installed();process();

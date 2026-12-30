@@ -201,8 +201,8 @@ public:
             npm::need(before.hmiPid && before.storeDigest==kit,"BT007","Store changed. Refresh HU details.");
         }
         std::ostringstream stream;stream<<before.hmiPid;std::string pid=stream.str();
-        bool restart=action=="store-restart",unload=action=="store-stop",remove=action=="store-remove",disable=action=="store-auto-off";
-        bool store=restart || unload || remove || disable || action=="store-auto-on";
+        bool start=action=="store-start",restart=action=="store-restart",unload=action=="store-stop",remove=action=="store-remove",disable=action=="store-auto-off";
+        bool store=start || restart || unload || remove || disable || action=="store-auto-on";
         std::string path="/dev/shmem/nbtpm-phone-"+op;
         npmcompanion::OwnedRam ram;
         bool started=false,terminal=false;
@@ -211,11 +211,13 @@ public:
             std::vector<std::string> values;
             if(store){
                 npm::need(id=="NpmManager" && source==0,"BT001","Invalid store selection");
-                if(restart){
-                    npm::need(before.mapping==1 && kit==npm::storeKitDigest,"PM035","Restart needs the running Store and matching agent.");
+                if(start || restart){
+                    if(start && before.mapping==1)return "Store is already running.";
+                    npm::need(before.mapping==(restart?1u:0u) && kit==npm::storeKitDigest,"PM035","Verify the installed Store and its running state before starting.");
                     ram.file(path,std::string((const char*)npmBtInstaller,npmBtInstallerSize),0700);
-                    values.push_back("restart-store");values.push_back(op);values.push_back(pid);
+                    values.push_back(start?"start-store":"restart-store");values.push_back(op);values.push_back(pid);
                 }else if(unload){
+                    if(before.mapping==0)return "Store is already stopped.";
                     npm::need(before.mapping==1,"PM030","Store is not confirmed running");
                     ram.file(path,std::string((const char*)phoneUnload,sizeof(phoneUnload)),0700);
                     values.push_back("unload-store");values.push_back(pid);
@@ -235,23 +237,23 @@ public:
             }
             char* args[8]={(char*)path.c_str(),0};
             for(size_t i=0;i<values.size();++i)args[i+1]=(char*)values[i].c_str();
-            output=npmcompanion::runFixedHelper(path,args,started,terminal,!restart);
+            output=npmcompanion::runFixedHelper(path,args,started,terminal,!(start || restart));
             ram.clean();
         }catch(...){if(!started || terminal)ram.clean();throw;}
-        if(restart){
+        if(start || restart){
             npm::need(output.find("NBTPM-STORE-START-1\n")==0 &&
                 output.find("\nstatus=complete\n")!=std::string::npos &&
                 output.find("\nkit_digest="+kit+"\nfresh_install=0\nfiles_installed=0\n")!=std::string::npos &&
-                output.find("END-NBTPM-STORE-START")!=std::string::npos,"PM035","Store restart was not acknowledged.");
+                output.find("END-NBTPM-STORE-START")!=std::string::npos,"PM035","Store launch was not acknowledged.");
             for(unsigned i=0;i<8;i++){
                 npmcompanion::RuntimeStatus after=status();
-                npm::need(after.hmiPid==before.hmiPid && after.storeDigest==kit,"PM035","HMI or Store changed during restart.");
-                if(after.mapping==1)return "Store restarted.";
+                npm::need(after.hmiPid==before.hmiPid && after.storeDigest==kit,"PM035","HMI or Store changed during launch.");
+                if(after.mapping==1)return start?"Store started.":"Store restarted.";
                 usleep(250000);
             }
             throw npm::Error("PM035","Store reload is unconfirmed. Refresh HU details.");
         }
-        if(output.find("status=complete\n")==std::string::npos && !(store && !unload && !remove &&
+        if(output.find("status=complete\n")==std::string::npos && !(remove && output.find("\nstatus=removed_partial_kit\n")!=std::string::npos) && !(store && !unload && !remove &&
            output.find(disable?"status=already_disabled\n":"status=already_enabled\n")!=std::string::npos)){
             size_t pos=output.find("status=");
             throw npm::Error("BT009",output.substr(pos==std::string::npos?0:pos,260));
@@ -667,6 +669,13 @@ int main(int argc,char** argv){
             npm::need(npmApprovedHmiProfile(c.firmware),"BT011","Incompatible HMI layout");prefix="/dev/shmem/nbtpm-bt-"+c.session;
             if(argc==2 && !strcmp(argv[1],"tile-follow"))return runTile(l);
             if(!strcmp(argv[1],"control")){
+                if(argc==5 && !strcmp(argv[2],"start-store")){
+                    std::string op=argv[3],kit=argv[4];
+                    npm::need(op.size()==32 && op.find_first_not_of("0123456789abcdef")==std::string::npos && kit==npm::storeKitDigest,"BT011","Invalid store start");
+                    Backend runtime(npm::deviceFingerprint(l),~uint64_t(0),true);
+                    runtime.applyAction(op,kit,"store-start",0,"NpmManager","store");
+                    printf("NBTPM-STORE-STARTED-1\n%s\n%s\n",op.c_str(),kit.c_str());return 0;
+                }
                 npm::need(argc==3,"BT011","Agent action required");std::string action=argv[2];
                 npm::need(action=="status" || action=="enable" || action=="disable" || action=="remove" || action=="details","BT011","Unknown agent action");
                 if(action=="details"){printf("%s",agentInformation(l,c).c_str());return 0;}

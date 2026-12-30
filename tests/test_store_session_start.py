@@ -75,6 +75,23 @@ class StoreSessionStartTests(unittest.TestCase):
  def test_expired_unconsumed_arm_is_preserved_before_new_permission(self):
   (self.state/'hmi-attempt').unlink();old='NBTPM-HMI-1 '+self.fp+' 1000\n';self.write('hmi-arm',old);self.run_trial()
   self.assertEqual((self.state/'store-start-session-2000000000000/retired-hmi-arm').read_text(),old)
+ def test_resume_only_after_confirmed_stop_of_exact_instance(self):
+  kit=hashlib.sha256(self.kit['bootstrap.npm']).hexdigest()
+  lib=hashlib.sha256(self.kit['libNpmManager.so']).hexdigest()
+  attempt=f'NBTPM-STORE-UNLOAD-1\n{self.fp}\n{kit}\n{lib}\n123\n999000000000\n'
+  self.write('store-unload-attempt',attempt)
+  self.write('store-unload-ack','NBTPM-STORE-UNLOAD-ACK-1\n')
+  self.run_trial('same-hmi',False)
+  for data in ['unconfirmed\n4\n20','still_mapped\n4\n20','unmapped\n1\n20','unmapped\n2\n19','unmapped\n2\n20']:
+   self.write('store-unload-result','NBTPM-STORE-UNLOAD-RESULT-1\n'+data+'\n')
+   if data!='unmapped\n2\n20':self.run_trial('same-hmi',False)
+  for wrong in [attempt.replace('\n123\n','\n124\n'),attempt.replace(kit,'a'*64)]:
+   self.write('store-unload-attempt',wrong);self.run_trial('same-hmi',False)
+  self.write('store-unload-attempt',attempt);self.run_trial('same-hmi')
+  history=self.state/('store-resume-'+'a'*32)
+  for name in ['store-unload-attempt','store-unload-ack','store-unload-result']:
+   self.assertTrue((history/name).is_file());self.assertFalse((self.state/name).exists())
+  self.run_trial('same-hmi',False)
  def test_historical_unload_is_preserved_during_new_hmi_manual_start(self):
   text='NBTPM-STORE-UNLOAD-1\n'+self.fp+'\n'+hashlib.sha256(self.kit['bootstrap.npm']).hexdigest()+'\n'+hashlib.sha256(self.kit['libNpmManager.so']).hexdigest()+'\n123\n500000000000\n'
   self.write('store-unload-attempt',text);self.run_trial();self.assertEqual((self.state/'store-unload-attempt').read_text(),text)
