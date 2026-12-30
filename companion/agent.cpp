@@ -72,7 +72,7 @@ void scheduleTile(const npm::Layout& l){
         if(tileBlocked() || access("/dev/shmem/nbtpm-aa-tile.once",F_OK)==0 || !tileInstalled(l))return;
         const std::string agent=npmcompanion::agentHome(l)+"/agent";
         char* args[]={(char*)agent.c_str(),(char*)"tile-follow",0};
-        char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib",(char*)"LC_ALL=C",0};
+        char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib:/opt/os/lib:/opt/core/lib:/opt/car/lib",(char*)"LC_ALL=C",0};
         int null=open("/dev/null",O_RDWR);
         if(null<0)return;
         int map[]={null,null,null};inheritance attr;memset(&attr,0,sizeof(attr));
@@ -520,23 +520,11 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
         if((!authenticated && !persistent) || stopped || npmcompanion::nowMs()>=expires)break;
       }
       gap.releaseCarLink(reconnect);
-      if(reconnect && outboundOnly && !stopped && pendingBinary.empty()){
-          // CDSIConnection::start has no shutdown API. Replace the installed
-          // process image after an authenticated outbound session, keeping
-          // its PID and stdio but dropping stale DSI descriptors and threads.
-          const std::string exe=npmcompanion::agentHome(layout)+"/agent";
-          const std::string peer=candidate.address;
-          if(!peer.empty() && npmcompanion::installedAgent(layout).session==session){
-              fprintf(stderr,"Reopening outbound Bluetooth service after session close\n");
-              if(startedAtBoot)setenv("NBT_STARTED_AT_BOOT","1",1);
-              isolateAgentDescriptors();
-              if(!stopped)execl(exe.c_str(),exe.c_str(),"serve-installed","0",peer.c_str(),(char*)0);
-              fprintf(stderr,"Cannot reopen Bluetooth service: %d\n",errno);
-          }
-      }
+      // Keep the GAP subscriptions alive. Replacing the process here used
+      // to lose knocks and force a callback while Android was disconnected.
       if(retryGreeting && !stopped)gap.resumePeer(candidate.address);
       publish(session,persistent?0:unsigned((expires-npmcompanion::nowMs())/1000),"waiting",
-              reconnect?"Car link closed; rechecking the connected phone":"Car link closed; waiting for another readiness signal",true);
+              "Car link closed; waiting for another readiness signal",true);
     }
     wakeFd=-1;gap.stop();publish(session,0,"stopped",persistent?"Installed agent stopped for this HU session":"Debug agent stopped; no autostart",true);return 0;
 }
@@ -557,7 +545,7 @@ int launchInstalled(const npmcompanion::AgentConfig& c,bool bootStart,pid_t* tri
     publish(c.session,0,"starting","Installed agent starting",npm::exists(prefix+"-status"));
     std::string executable=npmcompanion::agentHome(l)+"/agent",wait=bootStart?"boot-start":"0";
     char* args[]={(char*)executable.c_str(),(char*)"serve-installed",(char*)wait.c_str(),0};
-    char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib",(char*)"LC_ALL=C",0};
+    char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib:/opt/os/lib:/opt/core/lib:/opt/car/lib",(char*)"LC_ALL=C",0};
     int map[]={null,log,log};inheritance inherited;memset(&inherited,0,sizeof(inherited));inherited.flags=SPAWN_SETGROUP|SPAWN_SETSIGMASK|SPAWN_SETSIGDEF|SPAWN_NOZOMBIE;inherited.pgroup=SPAWN_NEWPGROUP;sigemptyset(&inherited.sigmask);sigfillset(&inherited.sigdefault);
     pid_t child=spawn(executable.c_str(),3,map,&inherited,args,env);close(null);close(log);npm::need(child>0,"BT011","Cannot launch installed Bluetooth agent");
     if(trial)*trial=child;
@@ -669,7 +657,7 @@ int main(int argc,char** argv){
             // HMI and manual starts never wait here.
             if(boot){
                 for(unsigned i=0;i<450;++i){
-                    if(i>=50 && access("/var/opt/nbtpm",R_OK|W_OK)==0 &&
+                    if(i>=150 && access("/var/opt/nbtpm",R_OK|W_OK)==0 &&
                        access("/dev/shmem",W_OK)==0 && access("/fs/sda1/opt/nbtpm-bt/config",R_OK)==0 &&
                        access("/fs/sda0/opt/hmi/ID5/bin/HmiMain3D",R_OK)==0)break;
                     usleep(100000);
@@ -781,7 +769,7 @@ int main(int argc,char** argv){
             int null=open("/dev/null",O_RDWR),log=open((prefix+"-log").c_str(),O_WRONLY|O_CREAT|O_EXCL,0600);
             if(null<0 || log<0){if(null>=0)close(null);if(log>=0)close(log);throw npm::Error("BT010","Cannot reserve temporary agent streams");}
             char* args[]={(char*)executable.c_str(),(char*)"serve",argv[2],argv[3],argv[4],0};
-            char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib",(char*)"LC_ALL=C",0};
+            char* env[]={(char*)"PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin",(char*)"LD_LIBRARY_PATH=/boot/lib:/lib:/usr/lib:/fs/sda0/opt/sys/lib:/opt/os/lib:/opt/core/lib:/opt/car/lib",(char*)"LC_ALL=C",0};
             int map[]={null,log,log};inheritance inherited;memset(&inherited,0,sizeof(inherited));inherited.flags=SPAWN_SETGROUP|SPAWN_SETSIGMASK|SPAWN_SETSIGDEF;inherited.pgroup=SPAWN_NEWPGROUP;sigemptyset(&inherited.sigmask);sigfillset(&inherited.sigdefault);
             pid_t child=spawn(executable.c_str(),3,map,&inherited,args,env);close(null);close(log);npm::need(child>0,"BT010","Cannot launch temporary agent");
             printf("NBTPM-BT-START-1\n%s\n%d\n%u\nEND-NBTPM-BT-START\n",session.c_str(),int(child),ttl);return 0;

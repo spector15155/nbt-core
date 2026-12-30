@@ -65,6 +65,13 @@ int main(int argc,char** argv){
  assert(npm::independentAgentEntry(l));
  const std::string entryXml=npm::agentEntryDir(l)+"/NpmManagerAgent.manifest";
  assert(npm::read(entryXml,1024).find("<id>212</id>")!=std::string::npos);
+ assert(npmcompanion::checkedResources(npm::agentEntryDir(l))==3);
+ npmcompanion::removeResources(npm::agentEntryDir(l));
+ assert(!npmcompanion::startupReady(l,installed));
+ assert(unlink(entryXml.c_str())==0);
+ npm::writeNew(entryXml,npm::agentEntryManifest(false,true),0644);
+ npmcompanion::setAgentAutostart(l,true);
+ assert(npmcompanion::startupReady(l,installed));
  assert(unlink(entryXml.c_str())==0);
  npm::writeNew(entryXml,npm::agentEntryManifest(true),0644);
  assert(!npmcompanion::startupReady(l,installed));
@@ -122,7 +129,10 @@ class InstalledAgentTests(unittest.TestCase):
  def setUpClass(cls):
     cls.temp=tempfile.TemporaryDirectory();cls.addClassCleanup(cls.temp.cleanup);cls.folder=Path(cls.temp.name)
     (cls.folder/'agent_build_version.hpp').write_text('static const char kInstalledAgentVersion[]="0.2.34-dev";')
-    (cls.folder/'agent_entry_blob.hpp').write_text('static const unsigned char agentEntryBlob[]={69,76,70,0,88};')
+    import sys
+    sys.path.insert(0,str(ROOT/'tools'))
+    from agent_resources import entry_header
+    (cls.folder/'agent_entry_blob.hpp').write_text(entry_header(b'ELF\0X'))
     source=cls.folder/'driver.cpp';source.write_text(DRIVER);cls.binary=cls.folder/'driver'
     subprocess.run(['g++','-O2','-std=c++98','-Wall','-Wextra','-Werror','-Wno-deprecated-declarations','-Wno-misleading-indentation','-I',str(cls.folder),'-I',str(ROOT),str(source),'-lcrypto','-o',str(cls.binary)],check=True)
  def test_enrollment_survives_reboot_and_commands_are_correlated(self):

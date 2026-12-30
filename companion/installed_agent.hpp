@@ -164,11 +164,45 @@ inline std::string startupDigest(){
     static const std::string digest=npm::shaBytes(std::string((const char*)agentEntryBlob,sizeof(agentEntryBlob)));
     return digest;
 }
+inline std::string entryResource(unsigned i){
+    if(i==0)return std::string((const char*)agentEntryModel,sizeof(agentEntryModel));
+    if(i==1)return std::string((const char*)agentEntryTexts,sizeof(agentEntryTexts));
+    return std::string((const char*)agentEntryImages,sizeof(agentEntryImages));
+}
+inline std::string resourceFile(const std::string& dir,unsigned i){
+    const char* names[]={".xml","_ALL_Texts.zip","_ALL_Images.zip"};
+    return dir+"/NpmManagerAgent"+names[i];
+}
+inline unsigned checkedResources(const std::string& dir){
+    unsigned count=0;
+    for(unsigned i=0;i<3;++i){
+        std::string file=resourceFile(dir,i);
+        if(!npm::exists(file))continue;
+        npm::path(file);struct stat st=npm::regular(file,262144);
+        npm::need(st.st_uid==geteuid() && st.st_nlink==1 && !(st.st_mode&07022) &&
+            npm::read(file,262144)==entryResource(i),"BT011","Unexpected Core resource; retained");
+        ++count;
+    }
+    return count;
+}
+inline void publishResources(const std::string& dir){
+    for(unsigned i=0;i<3;++i){
+        std::string file=resourceFile(dir,i);
+        if(!npm::exists(file))npm::writeNew(file,entryResource(i),0644);
+    }
+    npm::need(checkedResources(dir)==3,"BT011","Core resource verification failed");
+}
+inline void removeResources(const std::string& dir){
+    for(unsigned i=0;i<3;++i){
+        std::string file=resourceFile(dir,i);
+        if(npm::exists(file))npm::need(unlink(file.c_str())==0,"BT011","Cannot remove Core resource");
+    }
+}
 inline bool startupReady(const npm::Layout& l,const AgentConfig& c){
     if(!agentAutostart(l,c))return false;
     const std::string dir=npm::agentEntryDir(l);
     if(!npm::exists(dir+"/NpmManagerAgent.manifest") || !npm::exists(dir+"/libNpmManagerAgent.so"))return false;
-    return npm::independentAgentEntry(l,true) && npm::read(dir+"/NpmManagerAgent.manifest",1024)==npm::agentEntryManifest() && npm::sha(dir+"/libNpmManagerAgent.so")==startupDigest();
+    return npm::independentAgentEntry(l,true) && checkedResources(dir)==3 && npm::read(dir+"/NpmManagerAgent.manifest",1024)==npm::agentEntryManifest() && npm::sha(dir+"/libNpmManagerAgent.so")==startupDigest();
 }
 struct EntryMount {
     const npm::Layout& l;bool mounted;
@@ -191,16 +225,19 @@ inline void publishAgentEntry(const npm::Layout& l,bool enabled){
     const std::string blob((const char*)agentEntryBlob,sizeof(agentEntryBlob));
     if(npm::independentAgentEntry(l,true)){
         const std::string installed=npm::sha(dir+lib);
-        const bool previous=installed=="a7339330db5b9122f7ca483cc14f133b17aef7095741df0cfda0396ea10ca24e" ||
+        const bool previous=installed=="749efda3f29f66f7f1248a163b38a1278b9f9903e9ed11e5b36db4dc877dc993" ||
+                            installed=="a7339330db5b9122f7ca483cc14f133b17aef7095741df0cfda0396ea10ca24e" ||
                             installed=="328628293e7b6d3bcc194984b8ea8f0bf98f602bf94b83bb1966180c92308915" ||
                             installed=="7a7189a92016a64fc1560cc7a4f7082cc884c86c88a7c6eecf1f4838f5db54bd" ||
                             installed=="9818913bcbe94c26c50a5d88c11ba7690d3bb639b55671d5d135853a35b0fc33" ||
                             installed=="fffaa1b0b0857a6dbc914d1dfad9139d49aeeda822835a13d628c0d0a01530b2";
-        npm::need(npm::entries(dir).size()==2 && (installed==startupDigest() || previous),
+        const unsigned resources=checkedResources(dir);
+        npm::need(npm::entries(dir).size()==2+resources && (installed==startupDigest() || previous),
                   "BT011","Bluetooth startup module changed; files retained");
         const bool updateXml=npm::read(dir+xml,1024)!=npm::agentEntryManifest();
-        if(enabled && installed==startupDigest() && !updateXml)return;
+        if(enabled && installed==startupDigest() && !updateXml && resources==3)return;
         EntryMount mount(l);
+        if(enabled)publishResources(dir);
         if(enabled && installed!=startupDigest()){
             const std::string tmp=dir+lib+".new";
             npm::writeNew(tmp,blob,0755);
@@ -214,13 +251,14 @@ inline void publishAgentEntry(const npm::Layout& l,bool enabled){
             npm::writeNew(tmp,npm::agentEntryManifest(),0644);
             try{
                 npm::need(npm::read(tmp,1024)==npm::agentEntryManifest() &&
-                          npm::read(dir+xml,1024)==npm::agentEntryManifest(true) &&
+                          (npm::read(dir+xml,1024)==npm::agentEntryManifest(true) || npm::read(dir+xml,1024)==npm::agentEntryManifest(false,true)) &&
                           npm::fileRename(tmp,dir+xml)==0,"BT011","Cannot update Bluetooth startup manifest");
             }catch(...){unlink(tmp.c_str());throw;}
         }
         if(enabled){
             sync();mount.finish();return;
         }
+        removeResources(dir);
         npm::need(unlink((dir+xml).c_str())==0 && unlink((dir+lib).c_str())==0 && rmdir(dir.c_str())==0,
                   "BT011","Cannot remove Bluetooth startup module");
         sync();mount.finish();return;
@@ -236,10 +274,11 @@ inline void publishAgentEntry(const npm::Layout& l,bool enabled){
     npm::need(mkdir(stage.c_str(),0755)==0,"BT011","Cannot stage Bluetooth startup module");
     try{
         npm::writeNew(stage+lib,blob,0755);
+        publishResources(stage);
         npm::writeNew(stage+xml,npm::agentEntryManifest(),0644);
         npm::need(npm::sha(stage+lib)==npm::shaBytes(blob) && !npm::exists(dir) && npm::fileRename(stage,dir)==0,
                   "BT011","Cannot publish Bluetooth startup module");
-    }catch(...){unlink((stage+xml).c_str());unlink((stage+lib).c_str());rmdir(stage.c_str());throw;}
+    }catch(...){removeResources(stage);unlink((stage+xml).c_str());unlink((stage+lib).c_str());rmdir(stage.c_str());throw;}
     sync();mount.finish();
 }
 #else

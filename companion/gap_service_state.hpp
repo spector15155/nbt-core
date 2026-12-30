@@ -21,7 +21,8 @@ static const uint32_t kGapServiceRequestComplete = 0x8000000a;
 static const uint32_t kGapServiceRequestError = 0x8000000b;
 
 inline bool serviceRequestMessage(uint32_t type, uint32_t id) {
-    return (type == 0x200 || type == 0x204) &&
+    // GAP broadcasts are informs (0x400), separate from request replies.
+    return (type == 0x400 || type == 0x200 || type == 0x204) &&
         (id == kGapServiceRequest || id == kGapServiceRequestComplete || id == kGapServiceRequestError);
 }
 

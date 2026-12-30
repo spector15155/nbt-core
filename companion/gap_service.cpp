@@ -127,7 +127,7 @@ struct GapService::Impl {
         // Some GAP stacks omit custom SDP records even while the Android
         // listener is published. Only try the dedicated name once per link.
         requireSolePeer=!advertisedOnly && token.empty() && queuedPeer.empty() && namedAttempt!=dialAddress && singleStoreTarget(connected,dialAddress);
-        dialService=requireSolePeer?kStoreServiceName:token;
+        dialService=(requireSolePeer || !token.empty())?kStoreServiceName:"";
         if(requireSolePeer)printf("[GapService] Store not listed; checking sole paired phone before named callback\n");
         if(!dialService.empty()){
             // Confirm the candidate is still paired and connected before dialing.
@@ -167,7 +167,7 @@ struct GapService::Impl {
     }
 
     bool onCarMessage(uint32_t type, uint32_t id, const uint8_t* payload, uint32_t len) {
-        if((type==0x204 || type==0x200) && id==kInfDeviceListChanged){
+        if((type==0x400 || type==0x204 || type==0x200) && id==kInfDeviceListChanged){
             if((!registered && state.state()!=DialReady) || dialBusy || dialHanded || knockUntil || dialPhase!=DialIdle)return false;
             std::vector<SeenPhone> phones;
             if(!parsePhones(payload,len,false,&phones))return false;
@@ -570,16 +570,17 @@ void GapService::releaseCarLink(bool authenticated) {
     const std::string peer=impl_->dialAddress,service=impl_->dialService;
     Client* client=impl_->client;
     if(authenticated && !peer.empty())impl_->authenticatedPeer=peer;
+    // A user disconnect is not a request for another callback. Only
+    // reconnect immediately if this phone signaled during the old session.
+    const bool requested=impl_->newRequest;
     impl_->dialHanded = false;
     impl_->newRequest=false;
     impl_->queuedPeer.clear();impl_->retryAt=0;impl_->requireSolePeer=false;
     impl_->dialBusy = false;
     impl_->dialPhase = Impl::DialIdle;
     impl_->knockUntil = 0;
-    // Registration alone does not guarantee delivery of a serial knock.
-    // Recheck the authenticated peer even when registration succeeded.
     // Failed opens/handshakes must never arm another dial.
-    if(authenticated && (impl_->registered || impl_->state.state()==DialReady) && !impl_->dialAddress.empty()){
+    if(requested && authenticated && (impl_->registered || impl_->state.state()==DialReady) && !impl_->dialAddress.empty()){
         const uint64_t now=monotonicMs();
         impl_->dialNotBefore=std::max(now+1500,impl_->nextDial);
         impl_->knockUntil=impl_->dialNotBefore+kKnockWindowMs;

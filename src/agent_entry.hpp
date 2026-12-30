@@ -5,13 +5,16 @@ namespace npm {
 inline std::string agentEntryDir(const Layout& l){
     return l.plugins+"/NpmManagerAgent";
 }
-inline std::string agentEntryManifest(bool legacy=false){
+inline std::string agentEntryManifest(bool legacy=false,bool headless=false){
     const std::string prefix="<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
         "<plugin><name>NpmManagerAgent</name><type>App</type><file>{pluginDir}/NpmManagerAgent</file>"
         "<config><autoStart>yes</autoStart>";
     const std::string connector="<dependencies><pluginAppConnector><type>Etch</type><id>212</id>"
         "<asyncCallbacks>yes</asyncCallbacks></pluginAppConnector></dependencies>";
-    return prefix+(legacy?"":connector)+"</config></plugin>\n";
+    const std::string resources="<parameters><DescFile>{pluginDir}/NpmManagerAgent.xml</DescFile>"
+        "<TextDBFile>{pluginDir}/NpmManagerAgent_ALL_Texts.zip</TextDBFile>"
+        "<ImageDBFile>{pluginDir}/NpmManagerAgent_ALL_Images.zip</ImageDBFile></parameters>";
+    return prefix+(legacy?"":connector)+(legacy || headless?"":resources)+"</config></plugin>\n";
 }
 inline bool independentAgentEntry(const Layout& l,bool acceptLegacy=false){
     const std::string dir=agentEntryDir(l);
@@ -22,7 +25,7 @@ inline bool independentAgentEntry(const Layout& l,bool acceptLegacy=false){
     struct stat a=regular(manifest,1024),b=regular(lib,262144);
     const std::string xml=read(manifest,1024);
     need(a.st_uid==geteuid() && b.st_uid==geteuid() && a.st_nlink==1 && b.st_nlink==1 &&
-         !(a.st_mode&07022) && !(b.st_mode&07022) && (xml==agentEntryManifest() || (acceptLegacy && xml==agentEntryManifest(true))),
+         !(a.st_mode&07022) && !(b.st_mode&07022) && (xml==agentEntryManifest() || (acceptLegacy && (xml==agentEntryManifest(true) || xml==agentEntryManifest(false,true)))),
          "BT011","Unexpected Bluetooth startup module");
     return true;
 }

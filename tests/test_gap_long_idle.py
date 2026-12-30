@@ -108,7 +108,7 @@ int main(){
             std::vector<uint8_t> v;
             Client::putString(v,"paired");Client::putString(v,mac);Client::putString(v,names[n]);
             Client::putU32(v,0);
-            GapService::Impl::data(&client,0x204,kGapServiceRequest,&v[0],v.size());
+            GapService::Impl::data(&client,0x400,kGapServiceRequest,&v[0],v.size());
             if(n<2)assert(!state.knockUntil);
         }
         assert(state.knockUntil && state.dialAddress==mac && state.dialService==kStoreServiceName);
@@ -145,11 +145,14 @@ int main(){
             std::vector<uint8_t> v;
             Client::putString(v,"paired");Client::putString(v,i?mac:"11:22:33:44:55:66");
             Client::putString(v,kStoreServiceName);
-            GapService::Impl::data(&client,0x204,kGapServiceRequest,&v[0],v.size());
+            GapService::Impl::data(&client,0x400,kGapServiceRequest,&v[0],v.size());
             assert(service.reconnectRequested()==(i==1));
         }
         service.confirmSession();
         assert(!service.reconnectRequested());
+        service.releaseCarLink(true);
+        assert(!state.dialHanded && !state.knockUntil);
+        state.dialHanded=true;state.newRequest=true;
         service.releaseCarLink(true);
         assert(!state.dialHanded && state.knockUntil && state.dialAddress==mac);
     }
@@ -164,6 +167,28 @@ int main(){
         assert(!service.pollCarLink(result));
         assert(!state.dialBusy && state.dialAddress.empty() && state.knockUntil);
         state.client=0;state.state.stopped();
+    }
+    {
+        GapService::Impl state;
+        state.registered=true;state.storeOnly=true;
+        Client client;client.owner=&state;
+        std::vector<uint8_t> v;
+        Client::putString(v,"paired");Client::putString(v,mac);Client::putString(v,kStoreServiceName);
+        GapService::Impl::data(&client,0x400,kGapServiceRequest,&v[0],v.size());
+        assert(state.knockUntil && state.dialAddress==mac && !state.initialDiscovery);
+        state.dialPhase=GapService::Impl::DialDevices;state.dialBusy=true;
+        v.clear();Client::putU32(v,0);
+        Client::putU32(v,1);Client::putString(v,"paired");
+        Client::putU32(v,1);Client::putString(v,mac);
+        Client::putU32(v,1);Client::putU32(v,0);
+        Client::putU32(v,1);Client::putU32(v,7);
+        Client::putU32(v,1);Client::putU32(v,3);
+        GapService::Impl::data(&client,0x200,kRspDeviceListGet,&v[0],v.size());
+        assert(state.dialPhase==GapService::Impl::DialConnect);
+        state.dialBusy=true;
+        v.clear();Client::putString(v,mac);Client::putString(v,kStoreServiceName);Client::putU32(v,0);
+        GapService::Impl::data(&client,0x200,kRspServiceConnect,&v[0],v.size());
+        assert(state.dialPhase==GapService::Impl::DialNode);
     }
     for(unsigned count=1;count<=2;++count){
         GapService::Impl gap;
@@ -181,6 +206,11 @@ int main(){
         Client::putU32(v,0);
         Client::putU32(v,count);for(unsigned i=0;i<count;++i)Client::putU32(v,7);
         Client::putU32(v,count);for(unsigned i=0;i<count;++i)Client::putU32(v,2);
+        GapService::Impl fresh;
+        fresh.registered=true;fresh.storeOnly=true;
+        std::vector<uint8_t> changed(v.begin()+4,v.end());Client::putU32(changed,0);
+        assert(fresh.onCarMessage(0x400,kInfDeviceListChanged,&changed[0],changed.size()));
+        assert(fresh.connected.size()==count && fresh.dialPhase==GapService::Impl::DialServices);
         assert(gap.onCarMessage(0x200,kRspDeviceListGet,&v[0],v.size()));
         assert((gap.dialPhase==GapService::Impl::DialConnect)==(count==1));
         gap.inspectServices(gap.connected,3);gap.finishServiceLookup("",4);

@@ -46,8 +46,8 @@ def main():
     if (not raw_entry.startswith(b'\x7fELF') or b'pluginAppInfo' not in raw_entry or
             b'libcpp.so' in raw_entry or b'/fs/sda1/opt/nbtpm-bt/agent\0' not in raw_entry or len(raw_entry)>262144):
         raise ValueError('Invalid Bluetooth startup module')
-    (BUILD/'agent_entry_blob.hpp').write_text('static const unsigned char agentEntryBlob[]={\n'+
-        '\n'.join(','.join(map(str,raw_entry[i:i+32]))+',' for i in range(0,len(raw_entry),32))+'\n};\n',encoding='ascii')
+    from agent_resources import entry_header
+    (BUILD/'agent_entry_blob.hpp').write_text(entry_header(raw_entry),encoding='ascii',newline='\n')
     tls=ROOT/'build/companion-tls/target/armv7/libnbt_companion_tls.a'
     if not tls.is_file():raise RuntimeError('Build tools/build_companion_tls.py first')
     with (BUILD/'phone_helpers.hpp').open('w',encoding='ascii',newline='\n') as h:
