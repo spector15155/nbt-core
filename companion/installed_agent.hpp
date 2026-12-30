@@ -173,14 +173,18 @@ inline std::string resourceFile(const std::string& dir,unsigned i){
     const char* names[]={".xml","_ALL_Texts.zip","_ALL_Images.zip"};
     return dir+"/NpmManagerAgent"+names[i];
 }
-inline unsigned checkedResources(const std::string& dir){
+inline bool priorEntryResource(const std::string& file,unsigned i){
+    static const char* const previous[]={"8fa7aebac79f6cb81034cd215fe8718b6dc6fadff674d28fe8e3a7c93deac0da","3d4c0b4e957a122b77f702bf479b152c1fe0e46a140713e12a9e042b3e1675ff","1d5d8b6f30fba056b7d37879904aaa4baea2ff8d16a9cffb45e25219eaade47e"};
+    return npm::sha(file)==previous[i];
+}
+inline unsigned checkedResources(const std::string& dir,bool allowPrevious=false){
     unsigned count=0;
     for(unsigned i=0;i<3;++i){
         std::string file=resourceFile(dir,i);
         if(!npm::exists(file))continue;
         npm::path(file);struct stat st=npm::regular(file,262144);
         npm::need(st.st_uid==geteuid() && st.st_nlink==1 && !(st.st_mode&07022) &&
-            npm::read(file,262144)==entryResource(i),"BT011","Unexpected Core resource; retained");
+            (npm::read(file,262144)==entryResource(i) || (allowPrevious && priorEntryResource(file,i))),"BT011","Unexpected Core resource; retained");
         ++count;
     }
     return count;
@@ -189,6 +193,12 @@ inline void publishResources(const std::string& dir){
     for(unsigned i=0;i<3;++i){
         std::string file=resourceFile(dir,i);
         if(!npm::exists(file))npm::writeNew(file,entryResource(i),0644);
+        else if(npm::read(file,262144)!=entryResource(i)){
+            const std::string tmp=file+".new";
+            npm::writeNew(tmp,entryResource(i),0644);
+            try{npm::need(priorEntryResource(file,i) && npm::fileRename(tmp,file)==0,"BT011","Core resource changed");}
+            catch(...){unlink(tmp.c_str());throw;}
+        }
     }
     npm::need(checkedResources(dir)==3,"BT011","Core resource verification failed");
 }
@@ -202,7 +212,7 @@ inline bool startupReady(const npm::Layout& l,const AgentConfig& c){
     if(!agentAutostart(l,c))return false;
     const std::string dir=npm::agentEntryDir(l);
     if(!npm::exists(dir+"/NpmManagerAgent.manifest") || !npm::exists(dir+"/libNpmManagerAgent.so"))return false;
-    return npm::independentAgentEntry(l,true) && checkedResources(dir)==3 && npm::read(dir+"/NpmManagerAgent.manifest",1024)==npm::agentEntryManifest() && npm::sha(dir+"/libNpmManagerAgent.so")==startupDigest();
+    return npm::independentAgentEntry(l,true) && npm::sha(dir+"/libNpmManagerAgent.so")==startupDigest() && checkedResources(dir)==3 && npm::read(dir+"/NpmManagerAgent.manifest",1024)==npm::agentEntryManifest();
 }
 struct EntryMount {
     const npm::Layout& l;bool mounted;
@@ -225,13 +235,14 @@ inline void publishAgentEntry(const npm::Layout& l,bool enabled){
     const std::string blob((const char*)agentEntryBlob,sizeof(agentEntryBlob));
     if(npm::independentAgentEntry(l,true)){
         const std::string installed=npm::sha(dir+lib);
-        const bool previous=installed=="749efda3f29f66f7f1248a163b38a1278b9f9903e9ed11e5b36db4dc877dc993" ||
+        const bool previous=installed=="b36d34a9a6de9e569e2f00ab4d14f487a5b5185375c325f8ee2f139101c27bd9" ||
+                            installed=="749efda3f29f66f7f1248a163b38a1278b9f9903e9ed11e5b36db4dc877dc993" ||
                             installed=="a7339330db5b9122f7ca483cc14f133b17aef7095741df0cfda0396ea10ca24e" ||
                             installed=="328628293e7b6d3bcc194984b8ea8f0bf98f602bf94b83bb1966180c92308915" ||
                             installed=="7a7189a92016a64fc1560cc7a4f7082cc884c86c88a7c6eecf1f4838f5db54bd" ||
                             installed=="9818913bcbe94c26c50a5d88c11ba7690d3bb639b55671d5d135853a35b0fc33" ||
                             installed=="fffaa1b0b0857a6dbc914d1dfad9139d49aeeda822835a13d628c0d0a01530b2";
-        const unsigned resources=checkedResources(dir);
+        const unsigned resources=checkedResources(dir,true);
         npm::need(npm::entries(dir).size()==2+resources && (installed==startupDigest() || previous),
                   "BT011","Bluetooth startup module changed; files retained");
         const bool updateXml=npm::read(dir+xml,1024)!=npm::agentEntryManifest();

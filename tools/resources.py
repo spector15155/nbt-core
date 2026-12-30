@@ -30,8 +30,9 @@ def generate(out):
     out=Path(out);out.mkdir(parents=True,exist_ok=True)
     texts=read_texts()
     root=E.Element('pluginApps')
-    app=E.SubElement(root,'pluginApp',applicationType='Custom',applicationWeight='190',entryButtonFocusID='32754',insertAfterFocusID='2270',insertStateID='20',text='NBT Store')
-    E.SubElement(app,'entryButton',action='5',id='1',model='3',imageModel='4',previewModel='13')
+    app=E.SubElement(root,'pluginApp',applicationType='VehicleInformation',applicationWeight='190',text='NBT Store')
+    entry=E.SubElement(app,'entryButton',action='5',id='1',model='3',imageModel='4',previewModel='13')
+    E.SubElement(E.SubElement(entry,'properties'),'property',id='23',value='2')
     actions=E.SubElement(app,'actions');E.SubElement(actions,'hmiAction',id='5',target='10')
     models=E.SubElement(app,'models')
     def text_model(model,name):

@@ -3,6 +3,7 @@
 namespace npmagent {
 static unsigned calls;
 bool running(){return false;}
+bool stopAgent(){return true;}
 bool startEnabledAgent(bool manual=false){
     if(manual)return false;
 #ifdef TEST_LATE_VOLUME
@@ -27,11 +28,14 @@ PluginApp::PluginApp(IDispatcher&,BasicString<char>,unsigned,unsigned,RHMIInterf
     *reinterpret_cast<void***>(this)=table+2;
 }
 bool PluginApp::onInit(){return true;}
-void PluginApp::addHandler(unsigned id,const ActionDelegate& d){if(id==130 && d.object==this)++handlers;}
+void PluginApp::addHandler(unsigned id,const ActionDelegate& d){if((id==130 || id==131) && d.object==this)++handlers;}
 void PluginApp::addHandler(unsigned id,unsigned event,const ActionDelegate& d){
     if(id==10 && event==1 && d.object==this)++handlers;
 }
-void PluginApp::updateModel(unsigned,const char*){}
+void Parcel::readBool(bool& v)const{v=true;}
+TextID::TextID(unsigned v):id(v),type(0){}
+void PluginApp::updateModel(unsigned,const TextID&){}
+void PluginApp::post(Runnable*,unsigned){}
 }
 int main(){
     if(npmagent::calls)return 1;
@@ -39,7 +43,7 @@ int main(){
     bmw::PluginApp* app=pluginAppInfo.create(dispatcher,"NpmManagerAgent",params,params);
     if(!app || !waiting || pluginAppInfo.create(dispatcher,"duplicate",params,params))return 2;
     void** vt=*reinterpret_cast<void***>(app);
-    if(!reinterpret_cast<bool(*)(bmw::PluginApp*)>(vt[22])(app) || bmw::handlers!=2)return 3;
+    if(!reinterpret_cast<bool(*)(bmw::PluginApp*)>(vt[22])(app) || bmw::handlers!=3)return 3;
     pthread_join(worker,0);
     waiting=false;
     pluginAppInfo.release(app);

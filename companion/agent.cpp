@@ -669,6 +669,10 @@ int main(int argc,char** argv){
             npm::need(npmApprovedHmiProfile(c.firmware),"BT011","Incompatible HMI layout");prefix="/dev/shmem/nbtpm-bt-"+c.session;
             if(argc==2 && !strcmp(argv[1],"tile-follow"))return runTile(l);
             if(!strcmp(argv[1],"control")){
+                if(argc==3 && !strcmp(argv[2],"stop-installed")){
+                    npmcompanion::markAgentStopped(l);
+                    stopInstalledAgent(l);return 0;
+                }
                 if(argc==5 && !strcmp(argv[2],"start-store")){
                     std::string op=argv[3],kit=argv[4];
                     npm::need(op.size()==32 && op.find_first_not_of("0123456789abcdef")==std::string::npos && kit==npm::storeKitDigest,"BT011","Invalid store start");
