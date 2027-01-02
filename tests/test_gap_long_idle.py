@@ -65,14 +65,14 @@ int main(){
 }
 """
 class GapLongIdleTest(unittest.TestCase):
-    def test_no_background_dial(self):
+    def test_installed_discovery_guards(self):
         gap=(ROOT/'companion/gap_service.cpp').read_text()
         agent=(ROOT/'companion/agent.cpp').read_text()
         self.assertIn("gap.releaseCarLink(reconnect)",agent)
         self.assertIn("reconnect=authenticated && persistent",agent)
         self.assertIn("authenticated && (impl_->registered || impl_->state.state()==DialReady)",gap)
         self.assertIn("impl_->dialNotBefore=std::max(now+1500,impl_->nextDial)",gap)
-        self.assertNotIn("nextPresencePoll",gap)
+        self.assertIn("discoveryDue(now)",gap)
         self.assertIn("c->notify(kInfDeviceListChanged)",gap)
         self.assertNotIn("retryUntil",gap)
         self.assertIn("singleStoreTarget(connected,dialAddress)",gap)
@@ -84,6 +84,68 @@ class GapLongIdleTest(unittest.TestCase):
         self.assertNotIn("bt-presence-",agent)
         self.assertIn("gap.waitForWork(persistent?-1:",agent)
         self.assertIn("isConnectedPhone(phones,dialAddress)",gap)
+
+    def test_return_without_another_acl_event(self):
+        source=r"""
+#include "gap_service.cpp"
+#include <cassert>
+using namespace npm_companion;
+static unsigned sent;
+static void construct(void*,void*,void*,int,unsigned,unsigned,unsigned req,const void*,const void*,int){
+    sent=req;
+}
+static void put(void*,const void*,unsigned){}
+static int sendOk(void*,int){return 0;}
+static void done(void*){}
+int main(){
+    g_syms.streamCtor=construct;g_syms.streamWrite=put;g_syms.streamSend=sendOk;g_syms.streamDtor=done;
+    const char* mac="AA:BB:CC:DD:EE:FF";
+    std::vector<uint8_t> phones,services,answer;
+    Client::putU32(phones,0);Client::putU32(phones,0);
+    Client::putU32(phones,1);Client::putString(phones,mac);Client::putU32(phones,0);
+    Client::putU32(phones,1);Client::putU32(phones,7);
+    Client::putU32(phones,1);Client::putU32(phones,3);
+    Client::putU32(services,0);Client::putString(services,mac);
+    Client::putU32(services,1);Client::putString(services,kStoreServiceName);
+    Client::putString(answer,mac);Client::putString(answer,kStoreServiceName);Client::putU32(answer,0);
+    for(unsigned mode=0;mode<2;mode++){
+        GapService service;GapService::Impl& s=*service.impl_;
+        Client client;int memory[128]={0};client.cli=(char*)memory;client.attached=true;client.owner=&s;
+        s.client=&client;s.storeOnly=true;
+        assert(s.state.begin(0,""));
+        if(mode){assert(s.state.beginDialCheck());s.state.confirmDialCheck();}
+        else{s.registered=true;assert(s.state.registrationResult(true,1));}
+        Candidate link;
+        for(unsigned pass=0;pass<4;pass++){
+            s.discoverAt=0;s.nextDial=0;
+            sent=0;assert(!service.pollCarLink(link) && sent==kReqDeviceListGet);
+            assert(s.onCarMessage(0x200,kRspDeviceListGet,&phones[0],phones.size()));
+            assert(!service.pollCarLink(link) && sent==kReqServiceListQuery);
+            assert(s.onCarMessage(0x200,kRspServiceListQuery,&services[0],services.size()));
+            assert(!service.pollCarLink(link) && sent==kReqDeviceListGet);
+            assert(s.onCarMessage(0x200,kRspDeviceListGet,&phones[0],phones.size()));
+            assert(!service.pollCarLink(link) && sent==kReqServiceConnect);
+            assert(s.onCarMessage(0x200,kRspServiceConnect,&answer[0],answer.size()));
+            assert(s.dialPhase==GapService::Impl::DialNode);
+            if(pass==1){
+                s.dialNotBefore=0;
+                assert(!service.pollCarLink(link)); // accepted, but no driver node
+            }else{
+                s.dialHanded=true;service.confirmSession();service.releaseCarLink(true);
+            }
+            assert(sent==kReqStoreDisconnect && !s.dialHanded && !s.knockUntil);
+            sent=0;assert(!service.pollCarLink(link) && !sent);
+        }
+        s.client=0;s.state.stopped();
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as work:
+            driver=Path(work)/'return.cpp'
+            driver.write_text(source)
+            target=Path(work)/'return'
+            subprocess.run(['g++','-std=c++98','-fno-access-control','-pthread','-I',str(ROOT/'companion'),str(driver),'-ldl','-o',str(target)],check=True)
+            subprocess.run([str(target)],check=True,timeout=10)
     def test_long_idle_and_wake(self):
         with tempfile.TemporaryDirectory() as work:
             driver=Path(work)/'driver.cpp'
@@ -152,9 +214,51 @@ int main(){
         assert(!service.reconnectRequested());
         service.releaseCarLink(true);
         assert(!state.dialHanded && !state.knockUntil);
+        // A new listener may appear with no new ACL or knock. Simulate
+        // repeated discovery, including the HU that hides custom records.
+        SeenPhone phone;phone.address=mac;phone.connection=2;
+        state.connected.push_back(phone);
+        state.namedAttempt=mac;
+        assert(!state.discoveryDue(state.discoverAt-1));
+        assert(state.discoveryDue(state.discoverAt));
+        state.inspectServices(state.connected,state.discoverAt);
+        state.finishServiceLookup("",state.discoverAt);
+        assert(state.requireSolePeer && state.knockUntil);
+        state.namedAfter=state.discoverAt+15000;
+        state.inspectServices(state.connected,state.discoverAt+1);
+        state.finishServiceLookup("",state.discoverAt+1);
+        assert(!state.requireSolePeer && !state.knockUntil);
+        state.inspectServices(state.connected,state.discoverAt+2);
+        state.finishServiceLookup(kStoreServiceName,state.discoverAt+2);
+        assert(!state.requireSolePeer && state.knockUntil && state.dialService==kStoreServiceName);
+        state.dialHanded=true;
+        assert(!state.discoveryDue(state.discoverAt+50000));
+        for(int i=0;i<3;i++){
+            std::vector<uint8_t> v;
+            Client::putString(v,"paired");Client::putString(v,i?mac:"11:22:33:44:55:66");
+            Client::putString(v,i==2?"SPP":"DUN");
+            GapService::Impl::data(&client,0x400,kGapServiceRequest,&v[0],v.size());
+            assert(service.reconnectRequested()==(i!=0));
+            service.confirmSession();
+            assert(!service.reconnectRequested());
+        }
+        std::vector<uint8_t> empty(24,0);
+        assert(state.onCarMessage(0x400,kInfDeviceListChanged,&empty[0],empty.size()));
+        assert(service.reconnectRequested() && state.connected.empty());
         state.dialHanded=true;state.newRequest=true;
         service.releaseCarLink(true);
         assert(!state.dialHanded && state.knockUntil && state.dialAddress==mac);
+    }
+    {
+        GapService service;
+        GapService::Impl& state=*service.impl_;
+        Client client;state.client=&client;state.storeOnly=true;state.registered=true;
+        state.initialDiscovery=false;state.discoverAt=monotonicMs()+25;
+        service.waitForWork(-1);
+        Candidate result;
+        assert(!service.pollCarLink(result)); // disconnected fake DSI drops the query
+        assert(state.discoverAt>monotonicMs() && !state.dialBusy);
+        state.client=0;
     }
     {
         GapService service;
@@ -192,6 +296,7 @@ int main(){
     }
     for(unsigned count=1;count<=2;++count){
         GapService::Impl gap;
+        gap.storeOnly=true;
         SeenPhone phone;phone.address=mac;phone.connection=2;
         gap.connected.push_back(phone);
         gap.inspectServices(gap.connected,1);
@@ -214,6 +319,15 @@ int main(){
         assert(gap.onCarMessage(0x200,kRspDeviceListGet,&v[0],v.size()));
         assert((gap.dialPhase==GapService::Impl::DialConnect)==(count==1));
         gap.inspectServices(gap.connected,3);gap.finishServiceLookup("",4);
+        assert(!gap.requireSolePeer);
+        // Phone listener starts after the boot probe failed. It may still
+        // be absent from SDP even though its Android app is now waiting.
+        gap.inspectServices(gap.connected,gap.namedAfter);
+        gap.finishServiceLookup("",gap.namedAfter);
+        assert(gap.requireSolePeer==(count==1));
+        gap.unansweredPeer.clear();
+        gap.inspectServices(gap.connected,gap.namedAfter+1);
+        gap.finishServiceLookup("",gap.namedAfter+1);
         assert(!gap.requireSolePeer);
     }
 }

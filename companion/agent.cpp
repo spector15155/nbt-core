@@ -389,6 +389,9 @@ public:
 };
 bool readExact(nbt_companion::TlsStream& stream,void* buffer,unsigned length,uint64_t expiry,bool idle=false,const npm_companion::Candidate* link=0,const npm_companion::GapService* gap=0){
     unsigned done=0;uint64_t packetDeadline=idle?expiry:std::min(expiry,npmcompanion::nowMs()+20000);
+    // The foreground client pings every 30 s. A dead RFCOMM node can stay
+    // present and readable as EAGAIN indefinitely after Android disappears.
+    if(idle && gap)packetDeadline=std::min(packetDeadline,npmcompanion::nowMs()+90000);
     while(done<length && !stopped && npmcompanion::nowMs()<packetDeadline){
         int n=stream.Read((char*)buffer+done,int(std::min(16384U,length-done)),idle && !done?4000:1000);
         if(n==nbt_companion::TlsStream::Timeout){
@@ -418,13 +421,11 @@ bool writeExact(nbt_companion::TlsStream& stream,const std::string& data){
 // OpenServerPem subsequently requires proof of the exact key for that pin.
 static bool publicBytes(int fd,char* bytes,size_t size,bool sending,uint64_t until){
     while(size && !stopped && npmcompanion::nowMs()<until){
-        pollfd p={fd,short(sending?POLLOUT:POLLIN),0};
-        int ready=poll(&p,1,100);
-        if(ready<0 && errno==EINTR)continue;
-        if(ready<0 || (p.revents&(POLLERR|POLLNVAL|POLLHUP)))return false;
-        if(!ready)continue;
+        // Like TlsStream::Recv, pull from the nonblocking QNX RFCOMM node
+        // before waiting. Some drivers only populate the queue on read().
         ssize_t n=sending ? ::write(fd,bytes,size) : ::read(fd,bytes,size);
-        if(n<0 && (errno==EAGAIN || errno==EINTR))continue;
+        if(n<0 && errno==EINTR)continue;
+        if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)){usleep(10000);continue;}
         if(n<=0)return false;
         bytes+=n;size-=n;
     }
@@ -502,8 +503,8 @@ int serve(const std::string& session,const std::string& pin,unsigned ttl,bool pe
     bool greetingRetry=false;
     while(!stopped && npmcompanion::nowMs()<expires && (persistent || connections<8)){
       bool found=false;
-      if(persistent)trimInstalledLog();
       while(!stopped && npmcompanion::nowMs()<expires){
+        if(persistent)trimInstalledLog();
         uint64_t now=npmcompanion::nowMs();
         if((!persistent && gap.nextCandidate(candidate,0)) || gap.pollCarLink(candidate)){found=true;break;}
         npm::need(gap.state()!=npm_companion::Failed,"BT010",gap.lastError());
@@ -697,8 +698,9 @@ int updateInstalled(const npm::Layout& l,const std::string& binary,const npmcomp
 extern int coreWorkerMain(int,char**);
 int main(int argc,char** argv){
     struct utsname u;if(geteuid()!=0 || uname(&u)!=0 || strcmp(u.sysname,"QNX") || (strcmp(u.nodename,"hu-omap") && strncmp(u.nodename,"hu-omap.",8)))return 2;
-    // The local speed reader is part of Core, independent of the Store UI.
-    if(argc==2 && !strcmp(argv[1],"vehicle-speed")){
+    // Both telemetry readers require a pipe and accept no raw bus requests.
+    if((argc==2 && !strcmp(argv[1],"vehicle-speed")) ||
+       (argc==3 && !strcmp(argv[1],"vehicle-obd") && argv[2][0]>='0' && argv[2][0]<='3' && !argv[2][1])){
         struct stat pipeInfo;
         if(fstat(3,&pipeInfo) || !S_ISFIFO(pipeInfo.st_mode))return 2;
         return coreWorkerMain(argc,argv);

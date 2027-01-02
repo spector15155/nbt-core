@@ -23,6 +23,9 @@ const char kGapIface[] = "SGBluetoothGap";
 const char kGapRole[] = "BSS_GAP";
 const int kGapMajor = 35, kGapMinor = 0;
 const uint64_t kDialCooldownMs = 4000;
+// Android listens for 22 s on an automatic attempt. Recheck even if GAP
+// drops the knock or the ACL stayed up across an application restart.
+const uint64_t kDiscoveryIntervalMs = 8000;
 const uint32_t kReqStoreDisconnect=0x1b;
 const uint32_t kRegister = 0x2e, kDeregister = 0x2f;
 const uint32_t kRegisterResponse = 0x80000043, kDeregisterResponse = 0x80000044;
@@ -83,20 +86,26 @@ struct GapService::Impl {
     std::vector<SeenPhone> connected,lookupPhones;
     size_t phoneIndex;
     bool initialDiscovery,storeOnly,requireSolePeer,advertisedOnly;
-    std::string queuedPeer,namedAttempt;
+    std::string queuedPeer,namedAttempt,unansweredPeer;
     uint64_t queuedUntil;
     GapWake wake;
     uint64_t dialNotBefore, knockUntil, nextDial;
     std::string returnPeer,authenticatedPeer;
     uint64_t serialCooldown;
-    uint64_t retryAt;
+    uint64_t retryAt, discoverAt, namedAfter;
     bool dialHanded, dialBusy, newRequest;
     Impl() : client(NULL), registered(false), registrationAttempted(false), registrationComplete(false),
         deregisterDone(false), deregisterError(0xffffffffu), dialPhase(DialIdle), phoneIndex(0), initialDiscovery(true), storeOnly(false), requireSolePeer(false), advertisedOnly(false), queuedUntil(0), dialNotBefore(0), knockUntil(0),
-        nextDial(0), serialCooldown(0), retryAt(0), dialHanded(false), dialBusy(false), newRequest(false) {
+        nextDial(0), serialCooldown(0), retryAt(0), discoverAt(0), namedAfter(0), dialHanded(false), dialBusy(false), newRequest(false) {
         pthread_mutex_init(&mutex, NULL);
     }
     ~Impl() { pthread_mutex_destroy(&mutex); }
+
+    bool canDiscover() const {
+        return storeOnly && !dialHanded && !dialBusy && !knockUntil && dialPhase==DialIdle &&
+               !retryAt && (registered || state.state()==DialReady);
+    }
+    bool discoveryDue(uint64_t now) const {return canDiscover() && now>=discoverAt;}
 
     void queueDial(const std::string& address, uint64_t now, const char* source) {
         if((!registered && state.state()!=DialReady) || dialHanded)return;
@@ -125,8 +134,13 @@ struct GapService::Impl {
     void finishServiceLookup(const std::string& token,uint64_t now){
         dialBusy=false;dialNotBefore=0;
         // Some GAP stacks omit custom SDP records even while the Android
-        // listener is published. Only try the dedicated name once per link.
-        requireSolePeer=!advertisedOnly && token.empty() && queuedPeer.empty() && namedAttempt!=dialAddress && singleStoreTarget(connected,dialAddress);
+        // listener is published. The first boot probe may precede the
+        // Android listener. Once a channel opens, only a previous TLS peer
+        // can receive further automatic probes by name.
+        bool known=storeOnly && now>=namedAfter && (authenticatedPeer==dialAddress ||
+                   (authenticatedPeer.empty() && unansweredPeer==dialAddress));
+        requireSolePeer=!advertisedOnly && token.empty() && queuedPeer.empty() &&
+                        (namedAttempt!=dialAddress || known) && singleStoreTarget(connected,dialAddress);
         dialService=(requireSolePeer || !token.empty())?kStoreServiceName:"";
         if(requireSolePeer)printf("[GapService] Store not listed; checking sole paired phone before named callback\n");
         if(!dialService.empty()){
@@ -150,10 +164,13 @@ struct GapService::Impl {
         // The last authenticated phone can have a missing custom SDP record.
         // Coalesce request/error events and let queueDial revalidate against
         // a fresh paired device list, including during teardown or cooldown.
-        if(address==authenticatedPeer){
+        if(address==authenticatedPeer || (address==namedAttempt && now>=namedAfter &&
+                                         singleStoreTarget(connected,address))){
             if(now<serialCooldown)return;
             serialCooldown=now+kDialCooldownMs;
-            queueDial(address,now,"previous Store phone serial event");
+            if(address!=authenticatedPeer && (dialBusy || dialPhase!=DialIdle || knockUntil))return;
+            queueDial(address,now,"paired phone serial event");
+            if(address!=authenticatedPeer)requireSolePeer=true;
             return;
         }
         if(dialBusy || dialPhase!=DialIdle || knockUntil || now<nextDial ||
@@ -168,10 +185,16 @@ struct GapService::Impl {
 
     bool onCarMessage(uint32_t type, uint32_t id, const uint8_t* payload, uint32_t len) {
         if((type==0x400 || type==0x204 || type==0x200) && id==kInfDeviceListChanged){
-            if((!registered && state.state()!=DialReady) || dialBusy || dialHanded || knockUntil || dialPhase!=DialIdle)return false;
+            if(!registered && state.state()!=DialReady)return false;
             std::vector<SeenPhone> phones;
             if(!parsePhones(payload,len,false,&phones))return false;
             if(!isConnectedPhone(phones,namedAttempt))namedAttempt.clear();
+            if(dialHanded){
+                if(!isConnectedPhone(phones,dialAddress))newRequest=true;
+                connected=phones;
+                return true;
+            }
+            if(dialBusy || knockUntil || dialPhase!=DialIdle)return false;
             {
                 std::vector<SeenPhone> added;
                 for(size_t i=0;i<phones.size();++i){
@@ -208,7 +231,11 @@ struct GapService::Impl {
             if(parsed && retryAt && !isConnectedPhone(phones,returnPeer))retryAt=0;
             bool eligible=parsed && !dialAddress.empty() && isConnectedPhone(phones,dialAddress) &&
                           (!requireSolePeer || singleStoreTarget(phones,dialAddress));
-            if(eligible && requireSolePeer)namedAttempt=dialAddress;
+            if(eligible && requireSolePeer){
+                namedAttempt=dialAddress;
+                unansweredPeer=dialAddress;
+                namedAfter=monotonicMs()+15000;
+            }
             requireSolePeer=false;
 
             dialBusy=false;
@@ -251,6 +278,7 @@ struct GapService::Impl {
             self->registered=false;
             self->initialDiscovery=true;
             self->connected.clear();
+            self->namedAttempt.clear();
             self->queuedPeer.clear();self->retryAt=0;self->requireSolePeer=false;
             if(!self->dialHanded){
                 self->dialPhase=DialIdle;self->dialBusy=false;self->knockUntil=0;
@@ -315,7 +343,14 @@ struct GapService::Impl {
                 // A paired Android client may not see our custom SDP record.
                 // Observe a DUN request only. Do not register, accept, reject,
                 // read or change that profile. The return link is Store-only.
-                if(self->storeOnly && id==kGapServiceRequest && service=="DUN"){
+                if(self->storeOnly && self->dialHanded && id==kGapServiceRequest &&
+                   (service=="DUN" || service=="SPP") && self->authenticatedPeer==self->dialAddress &&
+                   self->dialAddress==colonAddress(address)){
+                    // signalReady() falls back to one of these when the HU
+                    // hides the Store UUID. Only retire an idle TLS stream.
+                    self->newRequest=true;
+                    self->wake.notify();
+                }else if(self->storeOnly && id==kGapServiceRequest && service=="DUN"){
                     self->queueDial(address,now,"paired phone wake request");
                     self->wake.notify();
                 }else if(self->storeOnly && service=="SPP" &&
@@ -324,8 +359,7 @@ struct GapService::Impl {
                     self->serialWake(address,now);
                     self->wake.notify();
                 }else if(sameStoreService(service) && !colonAddress(address).empty()){
-                    // A stale RFCOMM node can survive phone disconnect. Only a
-                    // fresh Store request by this very peer may retire an idle link.
+                    // A stale RFCOMM node can survive phone disconnect.
                     if(self->storeOnly && self->dialHanded && id==kGapServiceRequest &&
                        colonAddress(address)==self->dialAddress)self->newRequest=true;
                     if((self->storeOnly || self->state.state()==DialReady || id==kGapServiceRequestError) && (id==kGapServiceRequest || id==kGapServiceRequestComplete || id==kGapServiceRequestError))
@@ -533,6 +567,10 @@ void GapService::waitForWork(int maxMs) const {
         const int remaining=impl_->retryAt>now?int(impl_->retryAt-now):0;
         if(delay<0 || remaining<delay)delay=remaining;
     }
+    if(impl_->canDiscover()){
+        int remaining=impl_->discoverAt>now?int(impl_->discoverAt-now):0;
+        if(delay<0 || remaining<delay)delay=remaining;
+    }
     pthread_mutex_unlock(&impl_->mutex);
     impl_->wake.wait(delay);
 }
@@ -566,7 +604,7 @@ bool GapService::reconnectRequested() const {
 void GapService::releaseCarLink(bool authenticated) {
     pthread_mutex_lock(&impl_->mutex);
 
-    const bool owned=impl_->dialHanded;
+    const bool owned=impl_->dialHanded || impl_->dialPhase==Impl::DialNode;
     const std::string peer=impl_->dialAddress,service=impl_->dialService;
     Client* client=impl_->client;
     if(authenticated && !peer.empty())impl_->authenticatedPeer=peer;
@@ -579,6 +617,7 @@ void GapService::releaseCarLink(bool authenticated) {
     impl_->dialBusy = false;
     impl_->dialPhase = Impl::DialIdle;
     impl_->knockUntil = 0;
+    impl_->discoverAt=monotonicMs()+kDiscoveryIntervalMs;
     // Failed opens/handshakes must never arm another dial.
     if(requested && authenticated && (impl_->registered || impl_->state.state()==DialReady) && !impl_->dialAddress.empty()){
         const uint64_t now=monotonicMs();
@@ -591,9 +630,9 @@ void GapService::releaseCarLink(bool authenticated) {
         printf("[GapService] rechecking paired phone after session close\n");fflush(stdout);
     }
     pthread_mutex_unlock(&impl_->mutex);
-    // Closing a character fd does not always retire the car-opened RFCOMM
-    // instance. Only release our own confirmed, dedicated Store node.
-    if(owned && client && sameStoreService(service) && !peer.empty() && access(kCarDialNode,F_OK)==0){
+    // GAP owns the accepted instance even if the driver never published
+    // its node or removed it on close. Release only this named Store link.
+    if(owned && client && sameStoreService(service) && !peer.empty()){
         std::vector<uint8_t> payload;
         Client::putString(payload,kCarDialDevice);Client::putString(payload,kCarDialInstance);
         Client::putString(payload,peer.c_str());Client::putString(payload,service.c_str());
@@ -633,17 +672,20 @@ bool GapService::pollCarLink(Candidate& out) {
         struct stat st;
         if (lstat(kCarDialNode, &st) == 0 && S_ISCHR(st.st_mode)) {
             pthread_mutex_lock(&impl_->mutex);
+            if(impl_->dialPhase!=Impl::DialNode){pthread_mutex_unlock(&impl_->mutex);return false;}
             impl_->dialHanded = true;
+            impl_->unansweredPeer.clear();
             impl_->newRequest=false;
             out = Candidate(NodeIdentity(kCarDialNode, uint64_t(st.st_dev), uint64_t(st.st_ino)), impl_->dialAddress);
             pthread_mutex_unlock(&impl_->mutex);
             return true;
         }
         pthread_mutex_lock(&impl_->mutex);
-        if (now > impl_->dialNotBefore + 5000) {
+        if (impl_->dialPhase==Impl::DialNode && now > impl_->dialNotBefore + 5000) {
             printf("[GapService] /dev/nbtstore did not appear after an accepted dial\n"); fflush(stdout);
-            impl_->dialPhase = Impl::DialIdle;
-            impl_->knockUntil = 0;
+            pthread_mutex_unlock(&impl_->mutex);
+            releaseCarLink();
+            return false;
         }
         pthread_mutex_unlock(&impl_->mutex);
         return false;
@@ -666,8 +708,10 @@ bool GapService::pollCarLink(Candidate& out) {
         impl_->dialNotBefore=now+1000;
         impl_->knockUntil=impl_->dialNotBefore+kKnockWindowMs;
     }
-    if(impl_->initialDiscovery && !impl_->dialBusy && impl_->dialPhase==Impl::DialIdle && !impl_->knockUntil){
+    if((impl_->initialDiscovery || impl_->discoveryDue(now)) && !impl_->dialBusy &&
+       impl_->dialPhase==Impl::DialIdle && !impl_->knockUntil){
         impl_->initialDiscovery=false;
+        impl_->discoverAt=now+kDiscoveryIntervalMs;
         impl_->dialAddress.clear();
         impl_->dialNotBefore=now;
         impl_->knockUntil=now+kKnockWindowMs;

@@ -6,6 +6,14 @@ spawn a short-lived process so a stalled Bluetooth connection cannot block the i
 Both paths use the same inventory and operation lock. Plugin actions check the live
 target under that lock. Store replacement retains the trusted installer and baseline checks.
 
+## Core 0.2.66
+
+The installed agent checks paired, connected phones for the Store service every eight seconds while waiting. When SDP omits the service, it can retry by name for the sole connected phone after an unanswered boot probe or a previous authenticated session. These probes are at least 15 seconds apart. Explicit wake signals can start a callback sooner. The phone must still complete mutual TLS. The agent releases its own accepted RFCOMM instance even when the device node vanishes. An idle channel expires after 90 seconds without a frame. Android 0.4.0 pings every 30 seconds in the foreground.
+
+Vehicle Data 0.2.5 can start a separate `vehicle-obd` reader with a page number from 0 to 3 and an output pipe on fd 3. It reads a fixed set of DME Mode 01 PIDs over MOST and shares the loopback diagnostic lease with iDriveDeck. The gearbox still needs the diagnostic gateway. Closing the pipe stops the reader. Availability depends on firmware and ECU support.
+
+Run `python3 -m unittest discover -s tests -p 'test_gap*.py'` to exercise the GAP lifecycle with a simulated DSI client. Compile and run `tests/vehicle_obd.cpp` and `tests/vehicle_speed.cpp` separately with g++ and `-std=c++98` to check the frame formats. On a parked HU, test a cold boot, repeated Android disconnects and reconnects with audio still linked, a phone app restart, and a Bluetooth radio restart without restarting Core. Check the vehicle readings against an independent instrument.
+
 ## Build and test
 
 Clone with `git clone --recurse-submodules https://github.com/spector15155/nbt-core.git`.

@@ -5,7 +5,7 @@
 #include "operation_lock.hpp"
 #include "ui_catalog.hpp"
 #ifdef __QNX__
-#include "vehicle_speed.hpp"
+#include "vehicle_obd.hpp"
 #endif
 #if !defined(NBTPM_HOST) && !defined(NBTPM_LAB)
 #error The mutating manager is lab-only. Build nbtpm-inspect for diagnostics.
@@ -191,6 +191,10 @@ static void ui(const std::string& action, const std::string& parameter,const std
 int main(int argc, char** argv) {
 #ifdef __QNX__
     if(argc==2 && !strcmp(argv[1],"vehicle-speed"))vehicle_speed::run();
+#ifdef NBTPM_PLUGIN_CONTROL
+    if(argc==3 && !strcmp(argv[1],"vehicle-obd") && argv[2][0]>='0' && argv[2][0]<='3' && !argv[2][1])
+        vehicle_speed::obd::run(unsigned(argv[2][0]-'0'));
+#endif
 #endif
     bool uiMode = false;
     try {
